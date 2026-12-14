@@ -1,6 +1,6 @@
 # MotoRCR97 - Vita Port
 
-[![Download](https://img.shields.io/badge/download-v00.26-brightgreen)](https://example.com)
+[![Download](https://img.shields.io/badge/download-v00.26-brightgreen)](https://github.com/PerfectDarkDD/MotoRCR97/releases/tag/v0.26)
 ![Platform](https://img.shields.io/badge/platform-PSP--Vita-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
