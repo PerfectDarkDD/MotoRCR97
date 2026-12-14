@@ -1,4 +1,33 @@
-# Moto Racer Recomp
+# MotoRCR97 - Vita Port
+
+[![Download](https://img.shields.io/badge/download-v00.26-brightgreen)](https://example.com)
+![Platform](https://img.shields.io/badge/platform-PSP--Vita-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+**MotoRCR97** is a PlayStation Vita (`arm-vita-eabi` + `vitaGL`) fork of [MotoRacerRecomp](https://github.com/segovia-no/MotoRacerRecomp), bringing *Moto Racer* (Delphine Software, 1997) natively to the PS Vita through static recompilation — no emulator or Wine. Like the upstream project, this repository contains no copyrighted game code or game assets; you need your own GOG copy of *Moto Racer*.
+
+## Performance
+- **Native `960×540` (16:9) & `640×360` at locked 60 fps**: Hardware-accelerated 3D racing via `vitaGL` (`SGX543MP4+`) using triple-buffered VBO/IBO rings, discard-free PowerVR HSR Cg shaders, and zero-allocation race HUD scaling (`1.5×` / `2.0×`) running at **58.9–60.0 fps**.
+- **60 fps menus & Bike Select**: Pure-2D menus and Bike Select backdrops run at a locked **59.9 fps** via triple-buffered native PowerVR `RGB565` direct GPU uploads.
+- **2× draw distance, 24 rivals & deterministic replays**: Relocated 65,536-vertex pool prevents geometry overflow at high draw distances, with deterministic 60 fps replays, `48 kHz` SFX + `44.1 kHz` CD WAV music, and seamless PS Vita sleep/resume recovery (mid-race auto-pause plus automatic music, log, and `.BKP` file-handle recovery).
+
+## Controls
+- **Full gamepad UX (no keyboard/mouse required)**: Complete navigation across all menus, Name Entry (`Cross` select, `Circle` backspace, `Start` confirm), TOP 5 initials, Practice Laps (`L` / `R`) & Time Attack (`Triangle`), Bike Select gearbox toggle (`L` / `R`), and Podium / trophy skip (`Circle`).
+- **Controller Config & Right Stick**: Auto-advancing Controller Config with native Vita button labels (`L`, `R`, `Select`, `Start`), persistent `JOYSTICK` / `JOYPAD` bindings, and bindable Right Stick (`10..13`) supporting continuous analog Accelerate/Brake in `JOYSTICK` mode.
+- **In-race shortcuts & Digital Manual**: `Select` cycles all 5 camera views (or toggles Speedometer via **Options › Recomp**), and Right Stick directions can be assigned to utility hotkeys (**Up** FPS/res, **Down** hold Rear View, **Left** Turn signs, **Right** Track map — automatically disabled as `JOYPAD MAPPED` if bound to driving). A built-in 4-page Digital Manual is accessible anytime from LiveArea.
+
+## Installation
+1. **Requirements**: A PS Vita with `libshacccg.suprx` installed (e.g., via ShaRKBR33D / PSM Runtime) and your own GOG copy of *Moto Racer* (`setup_moto_racer_2.1.0.11.exe`).
+2. **Build & install the VPK**: Build `MotoRCR97.vpk` locally with VitaSDK (`scripts/vita/build_vita.sh [path/to/game.EXE]`) and install `build/vita/MotoRCR97.vpk` via VitaShell (`TITLE_ID=MRCR00001`, `APP_VER=00.26`).
+3. **Copy your game files**: Copy your extracted GOG game files (`game.EXE`, `data/`, `02.wav`..`13.wav`, `motoracer.ini`) to:
+   - **`ux0:data/MotoRCR97/game/`**
+   - Runtime logs (`motoracer.log`, `motoracer.log.1`) and optional `vita_env.txt` overrides live in **`ux0:data/MotoRCR97/`**.
+
+For full build instructions, `vita_env.txt` options, and LiveArea customization, see **[PS Vita development](docs/dev/psp_vita.md)** and **[LiveArea & Manual packaging](packaging/vita/README.md)**.
+
+---
+
+# Moto Racer Recomp (Original)
 
 [![Download](https://img.shields.io/github/v/release/segovia-no/MotoRacerRecomp?include_prereleases&label=download)](https://github.com/segovia-no/MotoRacerRecomp/releases)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20PSP-blue)
