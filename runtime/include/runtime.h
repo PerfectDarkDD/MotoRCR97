@@ -40,10 +40,18 @@ constexpr uint32_t PEB_VA = 0x00730000;
 constexpr uint32_t STACK_LO = 0x00750000;     // main thread stack, 64 KB (uses ~30 KB; PE reserve: 1 MB)
 constexpr uint32_t STACK_HI = 0x00760000;
 constexpr uint32_t EXT_LO = 0x00760000;       // relocated engine tables (2 x 16 KB from 0x760010)
+#ifdef __vita__
+constexpr uint32_t EXT_HI = 0x009C0000;       // row tables at 0x760010 + 65536-vertex pool at 0x800000..0x9C0000
+#else
 constexpr uint32_t EXT_HI = 0x00770000;       // [0x731000, STACK_LO) and the tables' slack are guest heap too
-constexpr uint32_t HEAP_LO = 0x00770000;
+#endif
+constexpr uint32_t HEAP_LO = EXT_HI;
 #ifndef RECOMP_GUEST_HEAP_KB
+#ifdef __vita__
+#define RECOMP_GUEST_HEAP_KB (32 * 1024)
+#else
 #define RECOMP_GUEST_HEAP_KB (18 * 1024)
+#endif
 #endif
 constexpr uint32_t HEAP_HI = HEAP_LO + (RECOMP_GUEST_HEAP_KB << 10);
 constexpr uint32_t VALLOC_LO = HEAP_HI;
@@ -55,6 +63,8 @@ constexpr uint64_t GUEST_HI = VALLOC_LO + VALLOC_BACKED;
 // Host stack for the recompiled code (one host frame per guest call).
 #ifndef RECOMP_COMPACT_GUEST
 constexpr uint64_t HOST_STACK_BYTES = 512ull << 20;
+#elif defined(__vita__)
+constexpr uint64_t HOST_STACK_BYTES = 2ull << 20;
 #else
 constexpr uint64_t HOST_STACK_BYTES = 40ull << 10;    // the recompiled code peaks around 17 KB
 #endif
@@ -207,5 +217,6 @@ namespace rt {
 void trace_call(const char *dll, const char *name, int nargs);
 void note_call(const char *dll, const char *name);   // always-on flight recorder
 void open_log_file();
+void reopen_log_file();
 const std::string &log_file_path();
 }

@@ -12,9 +12,9 @@
 
 /* The game's transformed-vertex pool (28-byte vertices, used count [0x68b014]; VERTEX_POOL in
  * translate.py, GitHub issue #14). In the image it holds 8000 vertices at 0x6d20d8 with no limit check;
- * the desktop's longer draw distance overflowed it. Desktop: 65536 vertices in the relocated-table range
- * (EXT_LO..EXT_HI, runtime.h). The compact (PSP) layout keeps the original (draw distance 1 there). */
-#if defined(RECOMP_COMPACT_GUEST) || defined(__PSP__)
+ * longer draw distances / wide aspect ratios overflow it into the IAT. Desktop and PS Vita use 65536
+ * vertices at 0x00800000 inside EXT_LO..EXT_HI (runtime.h); PSP keeps the original (draw distance 1). */
+#if defined(__PSP__) || (defined(RECOMP_COMPACT_GUEST) && !defined(__vita__))
 #define RECOMP_VERTEX_POOL 0x006d20d8u
 #define RECOMP_VERTEX_POOL_SIZE 8000u
 #else
@@ -267,9 +267,9 @@ void REP_CMPS(int size, int rep, uint32_t *cf, uint32_t *zf, uint32_t *sf, uint3
  * A function that links an SEH registration record (mov fs:[0], esp) also records a setjmp
  * point; when the CRT later jumps to a catch continuation inside that frame, nonlocal_jump
  * longjmps back to the function, which then runs the continuation. */
-#if defined(_WIN32) || defined(__PSP__)
+#if defined(_WIN32) || defined(__PSP__) || defined(__vita__)
 /* Windows CRT: setjmp records the frame and longjmp unwinds to it through SEH (no signal masks).
- * PSP (newlib): no signal masks to skip, no _setjmp. */
+ * PSP / PS Vita (newlib): no signal masks to skip, no _setjmp. */
 #define RECOMP_SETJMP(jb) setjmp(jb)
 #define RECOMP_LONGJMP(jb, v) longjmp(jb, v)
 #else
@@ -325,6 +325,7 @@ void game_hook_draw_begin(void);
 void game_hook_draw_end(void);
 void game_hook_ai_lod_after(void);
 void game_hook_opponents(void);
+void game_hook_race_start(void);
 /* native versions (runtime/src/game/natives/native_render.cpp) */
 int native_flat_vertices(void);
 int native_tex_vertices(void);
@@ -429,6 +430,7 @@ int game_hook_options_rows(void);     /* jump hooks: nonzero = take the jump */
 int game_hook_options_action(void);
 int game_hook_options_info(void);
 int game_hook_joy_label(void);
+void game_hook_joy_analog_y(void);
 void game_hook_tracks_loaded(void);
 void game_hook_tracks_save_begin(void);
 void game_hook_tracks_save_end(void);

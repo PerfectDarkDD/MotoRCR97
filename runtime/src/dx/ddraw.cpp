@@ -353,8 +353,13 @@ COM_METHOD(DD_EnumDisplayModes, 4) {
     // caps at 640x480 otherwise), so these appear in its own Options > SCREEN MODE list.
     std::vector<std::array<uint32_t, 3>> modes = {
         {320, 200, 8}, {320, 240, 8}, {320, 240, 16}, {512, 384, 8}, {512, 384, 16}, {640, 400, 8},
-        {640, 480, 8}, {640, 480, 16}, {800, 600, 8}, {800, 600, 16}, {1024, 768, 8}, {1024, 768, 16},
+        {640, 480, 8}, {640, 480, 16},
+#ifdef __vita__
+        {960, 720, 16}};
+#else
+        {800, 600, 8}, {800, 600, 16}, {1024, 768, 8}, {1024, 768, 16},
         {1280, 960, 16}, {1600, 1200, 16}, {1920, 1440, 16}, {2560, 1920, 16}, {3840, 2880, 16}};
+#endif
     // Developer aid: MOTORACER_MODES="960x720,1024x600" replaces the 16-bit modes above 640x480.
     if (const char *e = getenv("MOTORACER_MODES")) {
         modes.resize(8);

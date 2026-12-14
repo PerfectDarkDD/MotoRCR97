@@ -45,6 +45,8 @@
 namespace settings {
 
 enum class TriggerMode { Auto, Axis, Buttons };
+enum class SelectButton { Camera, Speedometer };
+enum class RightStickAction { Off, FpsInfo, RearView, TurnSigns, TrackMap };
 
 struct Settings {
     std::string game_args;
@@ -61,15 +63,15 @@ struct Settings {
     bool widescreen = true;
     bool custom_modes = true;
     float hud_scale = 0;   // 0 = auto
-#ifdef __PSP__
-    float draw_distance = 1;   // the original game's: x2 costs ~35% more CPU per race frame (docs/notes/25-psp-port.md)
+#if defined(__PSP__) || defined(__vita__)
+    float draw_distance = 1;   // conservative default on handhelds (override in motoracer.ini)
 #else
     float draw_distance = 2;
 #endif
     bool controller_menus = true;
     // AI level of detail: far opponents update less often (game_hooks.cpp); changes the far bikes'
     // simulation slightly, so on only where the CPU needs it
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__vita__)
     bool ai_lod = true;
 #else
     bool ai_lod = false;
@@ -78,6 +80,18 @@ struct Settings {
     bool pitch_smoothing = true;   // the player's bike pitch low-passed for the view (pitch_smooth.cpp; not on the PSP)
     bool all_tracks = true;   // the data disk's two tracks next to the original eight (tracks.cpp)
     TriggerMode trigger_mode = TriggerMode::Auto;
+#ifdef __vita__
+    SelectButton select_button = SelectButton::Camera;
+#else
+    SelectButton select_button = SelectButton::Speedometer;
+#endif
+    // Right stick in-race utility hotkeys: [0]=Up, [1]=Down, [2]=Left, [3]=Right.
+    RightStickAction right_stick[4] = {
+        RightStickAction::FpsInfo,
+        RightStickAction::RearView,
+        RightStickAction::TurnSigns,
+        RightStickAction::TrackMap,
+    };
 };
 
 // Loads <game_dir>/motoracer.ini; missing keys keep their defaults.

@@ -33,6 +33,7 @@ Details for each platform, updating and uninstalling: **[Install guide](docs/gui
 | [Building from source](docs/dev/building.md) | setup scripts, building by hand, developer aids |
 | [Architecture](docs/dev/architecture.md) | how the recompiler and runtime work, repository layout |
 | [PSP development](docs/dev/psp.md) | the PSP port: building by hand, testing in PPSSPP and on hardware, profiling |
+| [PS Vita development](docs/dev/psp_vita.md) | the PS Vita port: VitaSDK + `vitaGL`, building `MotoRCR97.vpk`, `vita_env.txt`, hardware notes |
 | [Technical notes](docs/README.md) | reverse engineering, translator, runtime and port notes |
 
 ## Contributing

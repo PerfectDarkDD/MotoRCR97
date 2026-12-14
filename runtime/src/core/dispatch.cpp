@@ -9,6 +9,10 @@
 #include <mutex>
 #include <vector>
 
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+#endif
+
 #include "platform/platform.h"
 #include "runtime.h"
 
@@ -54,18 +58,46 @@ void sync_log(bool force) {
 
 void vout(const char *fmt, va_list ap) {
     std::lock_guard<std::recursive_mutex> lock(log_mu);
-    va_list ap2;
+    va_list ap2, ap3;
     va_copy(ap2, ap);
+    va_copy(ap3, ap);
     vfprintf(stderr, fmt, ap);
+#ifndef __PSP__
+    static uint64_t next_reopen_ms = 0;
+    if (!log_file && !log_path.empty()) {
+        const uint64_t now = SDL_GetTicks();
+        if (now >= next_reopen_ms) {
+            next_reopen_ms = now + 250;
+            log_file = fopen(log_path.c_str(), "a");
+            if (log_file) setvbuf(log_file, nullptr, _IOLBF, 1 << 16);
+        }
+    }
+#endif
     if (log_file) {
-        vfprintf(log_file, fmt, ap2);
+        const int w = vfprintf(log_file, fmt, ap2);
 #ifdef __PSP__
+        (void)w;
         unsynced = true;
         sync_log(false);
 #else
-        fflush(log_file);   // the Windows CRT treats _IOLBF as full buffering: a crash would lose the log
+        if (w < 0 || fflush(log_file) != 0 || ferror(log_file)) {
+            // Invalidated file descriptor (e.g. PS Vita ux0: sleep unmount): reopen in append mode.
+            fclose(log_file);
+            log_file = nullptr;
+            const uint64_t now = SDL_GetTicks();
+            if (!log_path.empty() && now >= next_reopen_ms) {
+                next_reopen_ms = now + 250;
+                log_file = fopen(log_path.c_str(), "a");
+                if (log_file) {
+                    setvbuf(log_file, nullptr, _IOLBF, 1 << 16);
+                    vfprintf(log_file, fmt, ap3);
+                    fflush(log_file);
+                }
+            }
+        }
 #endif
     }
+    va_end(ap3);
     va_end(ap2);
 }
 
@@ -95,6 +127,21 @@ void open_log_file() {
     log_file = fopen(log_path.c_str(), "w");
 #ifdef __PSP__
     if (log_file) setvbuf(log_file, nullptr, _IOFBF, 4096);   // PSP-1000 memory; synced by sync_log
+#else
+    if (log_file) setvbuf(log_file, nullptr, _IOLBF, 1 << 16);
+#endif
+}
+
+void reopen_log_file() {
+    std::lock_guard<std::recursive_mutex> lock(log_mu);
+    if (log_path.empty()) return;
+    if (log_file) {
+        fclose(log_file);
+        log_file = nullptr;
+    }
+    log_file = fopen(log_path.c_str(), "a");
+#ifdef __PSP__
+    if (log_file) setvbuf(log_file, nullptr, _IOFBF, 4096);
 #else
     if (log_file) setvbuf(log_file, nullptr, _IOLBF, 1 << 16);
 #endif
@@ -178,7 +225,13 @@ void fatal(const char *fmt, ...) {
     dump_state();
     std::string box = std::string(msg) + "\n\nDetails were written to:\n" + log_path;
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Moto Racer crashed", box.c_str(), nullptr);
+#ifdef __vita__
+    fflush(nullptr);
+    sceKernelExitProcess(1);
+    for (;;) {}
+#else
     std::_Exit(1);
+#endif
 }
 
 void trace_call(const char *dll, const char *name, int nargs) {
@@ -245,6 +298,9 @@ uint32_t guest_call_cdecl(uint32_t fn, std::initializer_list<uint32_t> args) {
     fflush(nullptr);
 #if defined(__PSP__) || defined(RECOMP_PGO_GEN)
     exit(static_cast<int>(code));
+#elif defined(__vita__)
+    sceKernelExitProcess(static_cast<int>(code));
+    for (;;) {}
 #else
     _Exit(static_cast<int>(code));
 #endif

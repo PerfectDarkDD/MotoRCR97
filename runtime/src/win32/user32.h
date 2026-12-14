@@ -75,9 +75,19 @@ void host_window_destroyed();
 void host_event_hook(const SDL_Event &e);
 uint32_t key_state(uint32_t vk);
 void cd_audio_tick();   // winmm_cd.cpp
+void cd_audio_on_suspend();   // winmm_cd.cpp: release open track fd before storage unmounts
+void cd_audio_on_resume();    // winmm_cd.cpp: mark active track for fresh reopen at exact position
+void request_race_pause();    // host_window.cpp: auto-pause if waking up during an active race
 void controller_tick(); // host_window.cpp: menu navigation auto-repeat
 void gamepads_refresh(); // winmm_joy.cpp: open newly connected gamepads (menu events need them open)
 bool wait_for_gamepad(uint32_t ms);   // winmm_joy.cpp: true once one is open, false after ms
 const char *pad_input_label(int32_t input);   // winmm_joy.cpp: "RT", "Cross", ... or nullptr (game's own)
+int pad_right_stick_axis(bool y_axis);        // winmm_joy.cpp: raw RIGHTY (true) or RIGHTX (false) on pad 0
+
+// Vita Right Stick virtual joystick buttons (10..13) used in Controller Config / BINDINGS.
+constexpr int kJoyButtonRStickUp = 10;
+constexpr int kJoyButtonRStickDown = 11;
+constexpr int kJoyButtonRStickLeft = 12;
+constexpr int kJoyButtonRStickRight = 13;
 
 }  // namespace w32

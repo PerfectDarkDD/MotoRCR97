@@ -80,8 +80,11 @@ std::string host_path(const std::string &guest_path) {
     std::string rest = full.substr(3);   // after "X:\"
     std::string root = upper(GUEST_ROOT).substr(3);
     if (upper(rest).rfind(root, 0) == 0) rest = rest.substr(root.size());
-    // Both the install dir and the CD drive resolve under the game directory (cwd).
-    std::string host;
+    // Both the install dir and the CD drive resolve under the game directory.
+    // Anchoring at rt::image.game_dir (rather than assuming OS-level chdir) keeps fopen() callers
+    // (tracks.cpp, winmm_cd.cpp) and platforms without process CWD (PS Vita) working uniformly.
+    std::string host = rt::image.game_dir;
+    while (host.size() > 1 && (host.back() == '/' || host.back() == '\\')) host.pop_back();
     size_t i = 0;
     while (i < rest.size()) {
         if (rest[i] == '\\') { i++; continue; }

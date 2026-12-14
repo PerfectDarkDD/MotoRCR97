@@ -69,6 +69,16 @@ constexpr uint32_t ORIGINAL_SECTIONS = 10;
 constexpr uint32_t DETAIL_TABLE = 0x51d1b8;
 
 struct Mode { uint32_t w, h; };
+#ifdef __vita__
+const std::vector<Mode> kModes43 = {{320, 240}, {512, 384}, {640, 480}};
+// 16:10 marker: 2 extra rows on the 4:3 internal mode (see the top of this file).
+constexpr uint32_t ROWS_1610 = 2;
+constexpr Mode wide_mode(uint32_t w, bool w1610) { return {w, w * 3 / 4 + (w1610 ? ROWS_1610 : 0)}; }
+bool is_1610(Mode m) { return m.h == m.w * 3 / 4 + ROWS_1610; }
+uint32_t band_height(Mode m) { return is_1610(m) ? m.w * 10 / 16 : m.w * 9 / 16; }
+// PS Vita (960x544): 640x480 gives a fast 640x360 16:9 band; 960x720 gives a native 960x540 16:9 band.
+const std::vector<Mode> kModes169Base = {{320, 240}, {512, 384}, {640, 480}, wide_mode(960, false)};
+#else
 const std::vector<Mode> kModes43 = {{320, 240},  {512, 384},   {640, 480},   {800, 600},
                                     {1024, 768}, {1280, 960},  {1600, 1200}, {1920, 1440}};
 // 16:10 marker: 2 extra rows on the 4:3 internal mode (see the top of this file).
@@ -81,6 +91,7 @@ const std::vector<Mode> kModes169Base = {{320, 240},  {512, 384},   {640, 480},
                                      wide_mode(1920, false), wide_mode(1920, true),
                                      wide_mode(2560, false), wide_mode(2560, true),
                                      wide_mode(3840, false)};
+#endif
 // MOTORACER_PSP_PROFILE=1 (dev, docs/notes/21-psp-feasibility.md): a 480x360 entry whose 16:9 band is
 // 480x270, the PSP screen; selected with 16/9 MODE on and never saved to recomp_state.txt.
 bool psp_profile() {
@@ -100,7 +111,11 @@ const std::vector<Mode> &modes169() {
     return list;
 }
 const std::vector<Mode> kModesOriginal = {{320, 240}, {512, 384}, {640, 480}};
+#ifdef __vita__
+const Mode kDefault169 = {640, 480};     // 640x360 band (fast full-screen 16:9 on Vita; 960x540 selectable)
+#else
 const Mode kDefault169 = {1920, 1440};   // 1920x1080 band
+#endif
 enum List { LIST_43 = 0, LIST_169 = 1, LIST_ORIGINAL = 2 };
 
 Mode remembered[2];       // [0] 4:3, [1] 16:9 (internal display mode)
@@ -225,6 +240,47 @@ extern "C" int game_hook_joy_label(void) {
     return 1;
 }
 
+// Race joystick decoder (f_00411b30, VA 0x411e63): right after the button/axis pass and before
+// f_004118f6 copies [edi + 0x51bcf8] into [bike + 0x31f1] and records the replay frame.
+// In JOYSTICK mode ([0x4dc11c] == 2), Moto Racer forces [0x51bcf8] = 0x8000 whenever Accelerate or
+// Brake is bound to a button index >= 0. On Vita, Right Stick directions are virtual buttons 10..13
+// (so they remain distinct from Left Stick in BINDINGS and work on all 7 actions); here we inject
+// continuous analog deflection into [0x51bcf8] whenever Accelerate or Brake is bound to 10..13.
+extern "C" void game_hook_joy_analog_y(void) {
+#ifdef __vita__
+    if (RD32(INPUT_DEVICE) != 2 || R.edi != 0) return;   // JOYSTICK analog mode, player 0 only
+    constexpr int kDeadzone = 4000;
+    auto rstick_strength = [&](int32_t bind) -> uint32_t {
+        int v = 0;
+        switch (bind) {
+        case w32::kJoyButtonRStickUp:    v = -w32::pad_right_stick_axis(true); break;
+        case w32::kJoyButtonRStickDown:  v =  w32::pad_right_stick_axis(true); break;
+        case w32::kJoyButtonRStickLeft:  v = -w32::pad_right_stick_axis(false); break;
+        case w32::kJoyButtonRStickRight: v =  w32::pad_right_stick_axis(false); break;
+        default: return 0;
+        }
+        if (v <= kDeadzone) return 0;
+        if (v > 32767) v = 32767;
+        const uint32_t scaled = static_cast<uint32_t>((v - kDeadzone) * 32767 / (32767 - kDeadzone));
+        return scaled ? scaled : 1u;
+    };
+    const int32_t accel_bind = static_cast<int32_t>(RD32(BINDINGS + 4));       // row 0: Accelerate
+    const int32_t brake_bind = static_cast<int32_t>(RD32(BINDINGS + 8 + 4));   // row 1: Brake
+    const uint32_t brake_s = rstick_strength(brake_bind);
+    if (brake_s > 0 && RD32(0x5429b0) != 0) {
+        // Brake overrides throttle (matching 0x411dee); [0x5429b0] gates braking on the start grid.
+        WR32(0x51bcf8u, 0x8000u + std::min<uint32_t>(brake_s, 0x7FFFu));
+        R.esi = (R.esi & ~1u) | 2u;
+        return;
+    }
+    const uint32_t accel_s = rstick_strength(accel_bind);
+    if (accel_s > 0 && (R.esi & 2u) == 0) {
+        WR32(0x51bcf8u, 0x8000u - std::min<uint32_t>(accel_s, 0x7FFFu));
+        R.esi |= 1u;
+    }
+#endif
+}
+
 void apply_first_run_defaults() {
     uint32_t dw = 1920, dh = 1080;
     if (SDL_DisplayID d = SDL_GetPrimaryDisplay())
@@ -234,9 +290,14 @@ void apply_first_run_defaults() {
             dh = static_cast<uint32_t>(m->h * density);
         }
     bool w1610 = dw * 100 < dh * 169;
+#ifdef __vita__
+    (void)w1610;
+    Mode pick = {640, 480};   // 640x360 16:9 band on Vita (960x540 available in Options > SCREEN MODE)
+#else
     Mode pick = wide_mode(1280, w1610);
     for (uint32_t w : {1920u, 2560u})
         if (w <= dw && band_height(wide_mode(w, w1610)) <= dh) pick = wide_mode(w, w1610);
+#endif
     WR32(MODE_169, 1);
     if (!remembered[1].w) remembered[1] = pick;
     defaults_applied = true;
@@ -350,10 +411,10 @@ extern "C" void game_hook_input_loaded(void) {
         preset_forced = !pad_layout && !plat::host().info.pad_only();   // the documented layout, once (not the PSP)
         log("%s: CONTROLLER set to JOYSTICK (analog)\n", deck ? "Steam Deck" : "controller found");
     }
-    // Pad-only hosts (PSP) at every start: with CONTROLLER = KEYBOARD (a config copied from a PC, or
-    // changed in Options) the game ignores the pad and the menu mapping turns Circle into Escape,
-    // which pauses races.
-    if (plat::host().info.pad_only() && RD32(INPUT_DEVICE) != 2) {
+    // Pad-only hosts (PSP/Vita) at every start: with CONTROLLER = KEYBOARD (1, e.g. a config copied
+    // from a PC or changed in Options) the game ignores the pad and the menu mapping turns Circle
+    // into Escape, which pauses races. Keep both JOYSTICK (2, analog) and JOYPAD (4, digital).
+    if (plat::host().info.pad_only() && RD32(INPUT_DEVICE) != 2 && RD32(INPUT_DEVICE) != 4) {
         WR32(INPUT_DEVICE, 2);
         log("pad-only host: CONTROLLER set to JOYSTICK\n");
     }
@@ -382,14 +443,45 @@ extern "C" void game_hook_band(void) {
 
 // Speedometer: F7 in a race (key handler 0x431250, case at 0x432107) cycles "CounterType" 1 -> 2 ->
 // hidden ("ShowCounter" = 0) -> 1. Both are options, saved to CONFIG.BPT on exit, so a hidden
-// speedometer stays hidden in every later race. A gamepad has no F7: Back (View on Xbox / Steam Deck)
-// sends it during races unless the player bound Back to a game action (joystick input 6).
+// speedometer stays hidden in every later race. A gamepad has no F7: Back (View on Xbox / Steam Deck,
+// Select on Vita/PSP) sends it during races unless the player bound Back to a game action (input 6).
+//
+// Original 1997 bug fix: crossing the finish line (f_00412960) saves ShowCounter to [0x4dbe38], sets
+// [0x504ea0] = 1 (post-race victory cruise), and temporarily sets ShowCounter = 0. If the player
+// leaves back to menus before the podium finishes, [0x4f0dc8] stays 0: quitting saves ShowCounter = 0
+// into CONFIG.BPT (0x42dd86), and starting a new race clears [0x504ea0] = 0 in f_00410120 (0x410258)
+// without restoring ShowCounter. Restore ShowCounter as soon as we enter menus or start a new race.
 constexpr uint32_t SHOW_COUNTER = 0x4f0dc8, COUNTER_TYPE = 0x4f0dcc;
+constexpr uint32_t FINISH_CRUISE = 0x504ea0, SAVED_SHOW_COUNTER = 0x4dbe38;
 constexpr int32_t kJoyBack = 6;
 uint64_t race_hud_ms = 0;
+bool finish_hid_counter = false;
+uint32_t finish_saved_counter = 1;
+
+void restore_counter_after_finish(const char *where) {
+    if (!finish_hid_counter) return;
+    const uint32_t saved = RD32(FINISH_CRUISE) ? RD32(SAVED_SHOW_COUNTER) : finish_saved_counter;
+    const uint32_t prev = RD32(SHOW_COUNTER);
+    WR32(SHOW_COUNTER, saved);
+    // Never clear FINISH_CRUISE (0x504ea0) here: f_00412960 checks it to avoid re-multiplying
+    // player bike speed [0x5844d5] by 0.8 on every finish-cruise frame, and f_00411010 checks it
+    // at Replay start to restore player physics [0x584429] and full bike speed [0x5844d5].
+    finish_hid_counter = false;
+    if (saved != prev) {
+        log("speedometer: restored after race finish (%s, show=%u, style=%u)\n", where, saved, RD32(COUNTER_TYPE));
+    }
+}
 
 extern "C" void game_hook_counter(void) {
     race_hud_ms = SDL_GetTicks();
+    if (RD32(FINISH_CRUISE)) {
+        if (!finish_hid_counter) {
+            finish_hid_counter = true;
+            finish_saved_counter = RD32(SAVED_SHOW_COUNTER);
+        }
+        return;
+    }
+    finish_hid_counter = false;
     static uint32_t logged = ~0u;
     uint32_t state = RD32(SHOW_COUNTER) ? RD32(COUNTER_TYPE) : 0;
     if (state == logged) return;
@@ -428,6 +520,15 @@ constexpr uint32_t BIKES = 0x584421, BIKE_STRIDE = 0x3209, BIKE_DT = 0x581014;
 // Race setup, after the opponent count (0x542874) was chosen: MOTORACER_OPPONENTS=<0..23> (dev,
 // PSP profiling) overrides it. -NbComp<n> only applies to another start path (0x40b924).
 void ai_lod_race_setup();
+namespace game { void fixed_step_race_start(bool replay); }
+
+namespace {
+float ai_speed_carry[32] = {};
+uint64_t ai_speed_seen[32] = {};
+void ai_speed_reset() {
+    for (uint32_t i = 0; i < 32; i++) ai_speed_carry[i] = 0.f, ai_speed_seen[i] = 0;
+}
+}  // namespace
 
 extern "C" void game_hook_opponents(void) {
     ai_lod_race_setup();   // a new race: the AI level of detail starts over
@@ -435,24 +536,31 @@ extern "C" void game_hook_opponents(void) {
     if (env) WR32(0x542874, static_cast<uint32_t>(std::clamp(atoi(env), 0, 23)));
 }
 
+// GAME_HOOK at 0x411309 (right before 0x4577c0 live-race record reset / 0x4577e0 replay playback
+// reset): deterministically resets all runtime simulation hook state so replays match live races.
+extern "C" void game_hook_race_start(void) {
+    restore_counter_after_finish("race start");
+    ai_lod_race_setup();
+    ai_speed_reset();
+    game::fixed_step_race_start(RD32(0x4e9834) == 1);
+}
+
 extern "C" void game_hook_ai_speed(void) {
-    static float carry[32];
-    static uint64_t seen[32];
     uint32_t bike = R.esi;
     if (bike < BIKES || (bike - BIKES) % BIKE_STRIDE) return;
     uint32_t i = (bike - BIKES) / BIKE_STRIDE;
     if (i >= 32) return;
     int32_t old = static_cast<int32_t>(R.edi);
     uint64_t now = SDL_GetTicks();
-    if (now - seen[i] > 500) carry[i] = 0;
-    seen[i] = now;
+    if (now - ai_speed_seen[i] > 500) ai_speed_carry[i] = 0;
+    ai_speed_seen[i] = now;
     uint32_t a = RD32(bike + 0x120), d = RD32(BIKE_DT);
     float accel, dt;
     memcpy(&accel, &a, 4);
     memcpy(&dt, &d, 4);
-    float step = accel * dt * 0.01f + carry[i];
+    float step = accel * dt * 0.01f + ai_speed_carry[i];
     int32_t whole = static_cast<int32_t>(step);   // truncates, like the game
-    carry[i] = step - static_cast<float>(whole);
+    ai_speed_carry[i] = step - static_cast<float>(whole);
     R.eax = static_cast<uint32_t>(old + whole);
 }
 
@@ -464,19 +572,99 @@ bool first_run() {
 }
 
 // Record page: page 9 (TOP 5, per frame 0x44d540) takes up to 3 initials from WM_CHAR in solo races
-// (0x4dbffc) for the rows marked in 0x5401c4; count at 0x540070 (3 = nothing left to enter). The page
-// manager [0x4dc0c4] keeps the current page at +0x3c. Only while initials are wanted: with no new record,
-// or once they are entered, TOP 5 needs the normal menu keys for Continue (owner, PSP: stuck there).
+// (0x4dbffc) for the rows marked in 0x5401c4 (race time) or 0x540cb8 (best lap); count at 0x540070.
+// f_0044d540 stays in initials mode even at count == 3 (allowing Backspace) until Enter (0x0D) saves
+// and clears both [0x5401c4] and [0x540cb8]. The page manager [0x4dc0c4] keeps the current page at +0x3c.
 bool initials_entry_active() {
     uint32_t pages = RD32(0x4dc0c4);
-    return pages && RD32(pages + 0x3c) == 9 && RD32(0x4dbffc) && RD32(0x5401c4) && RD32(0x540070) < 3;
+    return pages && RD32(pages) && RD32(pages + 0x3c) == 9 && RD32(0x4dbffc) &&
+           (RD32(0x5401c4) || RD32(0x540cb8));
+}
+
+void ensure_initials_ready() {
+    if (uint32_t m = RD32(0x4dc0c4); m && RD32(m) && RD32(m + 0x3c) == 9) {
+        if (RD32(m + 4) != 0) WR32(m + 4, 0);   // f_0044d540 ignores WM_CHAR while [menu + 4] != 0
+    }
 }
 
 int initials_count() { return static_cast<int>(RD32(0x540070)); }
 
 int menu_page() {
     uint32_t pages = RD32(0x4dc0c4);
-    return pages ? static_cast<int>(RD32(pages + 0x3c)) : -1;
+    // [pages + 0x0] is 1 while menus are active and 0 during races (0x431480, 0x40b6d7).
+    return (pages && RD32(pages)) ? static_cast<int>(RD32(pages + 0x3c)) : -1;
+}
+
+bool finish_celebration_active() {
+    return menu_page() < 0 && (RD32(FINISH_CRUISE) != 0 || RD32(0x4f15f4) != 0);
+}
+
+// Bike Select (page 10, f_0044ed30): buttons 4 (AU, [0x4dc0a0] = 1) and 5 (MT, [0x4dc0a0] = 0) are
+// registered with hotkey = -1 and nav = 0xffffffff (mouse-only). Triggering the opposite button via
+// [menu + 0x18] runs f_0044ed30's native handler (swapping the AU/MT sprites, updating [0x4dc0a0],
+// and keeping cursor focus on Start = item 2).
+bool bike_select_toggle_gearbox() {
+    if (menu_page() != 10) return false;
+    uint32_t m = RD32(0x4dc0c4);
+    if (!m || RD32(m + 0xd48) != 0 || RD32(0x53f554) != 0) return true;
+    const bool was_auto = RD32(0x4dc0a0) != 0;
+    const uint32_t btn = was_auto ? 5u : 4u;
+    WR32(m + 4, 0);
+    WR32(0x504e84, 0);
+    WR32(0x504e7c, 0);
+    WR32(m + 0x18, btn);
+    log("bike select: gearbox -> %s\n", was_auto ? "MT" : "AU");
+    return true;
+}
+
+// Track Select in Practice mode (page 6, f_00448110, [0x4dc094] == 0):
+// - Buttons 5 (laps -, hotkey VK_SUBTRACT) and 6 (laps +, hotkey VK_ADD) adjust [0x4dc074] in 1..8.
+// - Button 7 (Time Attack, hotkey = -1 / mouse-only) toggles [0x4dc148] ^= 1 whenever the current
+//   lap count [0x4dc074] <= the selected track's default laps ([track + 0x12c]).
+bool practice_adjust_laps(int delta) {
+    if (menu_page() != 6 || RD32(0x4dc094) != 0 || delta == 0) return false;
+    uint32_t m = RD32(0x4dc0c4);
+    if (!m || RD32(m + 0xd48) != 0) return true;
+    const uint32_t cur = RD32(0x4dc074);
+    if ((delta < 0 && cur <= 1) || (delta > 0 && cur >= 8)) return true;
+    WR32(m + 4, 0);
+    WR32(0x504e84, 0);
+    WR32(0x504e7c, 0);
+    WR32(m + 0x18, delta < 0 ? 5u : 6u);
+    log("practice: laps %u -> %u\n", cur, delta < 0 ? cur - 1 : cur + 1);
+    return true;
+}
+
+bool practice_toggle_time_attack() {
+    if (menu_page() != 6 || RD32(0x4dc094) != 0) return false;
+    uint32_t m = RD32(0x4dc0c4);
+    if (!m || RD32(m + 0xd48) != 0) return true;
+    const uint32_t tracks = RD32(0x4dc088);
+    const uint32_t idx = RD32(0x4dc08c);
+    const int32_t cur_laps = static_cast<int32_t>(RD32(0x4dc074));
+    const int32_t default_laps = tracks ? static_cast<int32_t>(RD32(tracks + idx * 0x130u + 0x12cu)) : 0;
+    if (!tracks || default_laps < cur_laps) return true;   // Time Attack button 7 is hidden above default laps
+    const bool was_on = RD32(0x4dc148) != 0;
+    WR32(m + 4, 0);
+    WR32(0x504e84, 0);
+    WR32(0x504e7c, 0);
+    WR32(m + 0x18, 7u);
+    log("practice: time attack -> %s\n", was_on ? "off" : "on");
+    return true;
+}
+
+// TOP 5 / Best Times (page 9, f_0044cfd0): in Single Race / Time Attack ([0x4dc094] != 2), Continue
+// (button 0) has no hotkey, so Circle would do nothing. Trigger button 0 directly to return to Track Select.
+bool top5_back() {
+    if (menu_page() != 9 || initials_entry_active() || RD32(0x4dc094) == 2) return false;
+    uint32_t m = RD32(0x4dc0c4);
+    if (!m || RD32(m + 0xd48) != 0) return true;
+    WR32(m + 4, 0);
+    WR32(m + 0x10, 0);
+    WR32(0x504e84, 0);
+    WR32(0x504e7c, 0);
+    WR32(m + 0x18, 0);
+    return true;
 }
 
 // The live flag: 0 while the 640x480 menus run (0x409f97). The Widescreen crop looks at it so
@@ -488,11 +676,231 @@ int preferred_frame_width() {
     return static_cast<int>(std::max(remembered[0].w, remembered[1].w));
 }
 
+bool race_active() {
+    return menu_page() < 0 && SDL_GetTicks() - race_hud_ms <= 300;
+}
+
 bool speedometer_button() {
-    if (SDL_GetTicks() - race_hud_ms > 300) return false;
+    if (!race_active()) return false;
     for (uint32_t i = 0; i < 7; i++)
         if (static_cast<int32_t>(RD32(BINDINGS + 8 * i + 4)) == kJoyBack) return false;
     return true;
+}
+
+uint32_t race_select_vk() {
+    if (!speedometer_button()) return 0;
+    if (settings::get().select_button == settings::SelectButton::Speedometer) return 0x76;   // VK_F7
+    // Camera mode (default on PS Vita): cycle all 4 external/chase views (F5) + first-person
+    // cockpit (F6) in live races, or the 4 external views (F5) during replays.
+    constexpr uint32_t REPLAY_FLAG = 0x4e9834;
+    constexpr uint32_t COCKPIT_FLAG = 0x4dc00c;
+    constexpr uint32_t ACTIVE_CAM = 0x4dc0f8;
+    constexpr uint32_t CAM_MODE_BASE = 0x5163e0, CAM_STRIDE = 0x238;
+    if (RD32(REPLAY_FLAG) == 1) return 0x74;   // VK_F5 (F6 is ignored in replays)
+    if (RD32(COCKPIT_FLAG) != 0) {
+        WR32(COCKPIT_FLAG, 0);
+        return 0x74;   // exit cockpit and advance F5 (3 -> 0) in one press
+    }
+    const uint32_t mode = RD32(CAM_MODE_BASE + RD32(ACTIVE_CAM) * CAM_STRIDE) & 3u;
+    return mode == 3 ? 0x75u : 0x74u;   // mode 3 -> VK_F6 (cockpit), else VK_F5 (next chase view)
+}
+
+uint32_t speedometer_style() {
+    restore_counter_after_finish("menu");
+    if (!RD32(SHOW_COUNTER)) return 0;
+    const uint32_t t = RD32(COUNTER_TYPE);
+    return (t == 1 || t == 2) ? t : 1;
+}
+
+void set_speedometer_style(uint32_t style) {
+    finish_hid_counter = false;
+    if (style == 1 || style == 2) {
+        WR32(SHOW_COUNTER, 1);
+        WR32(COUNTER_TYPE, style);
+        if (RD32(FINISH_CRUISE)) WR32(SAVED_SHOW_COUNTER, 1);
+    } else {
+        WR32(SHOW_COUNTER, 0);
+        WR32(COUNTER_TYPE, 0);
+        if (RD32(FINISH_CRUISE)) WR32(SAVED_SHOW_COUNTER, 0);
+    }
+}
+
+// Controller config screen (page 12 / 0x0c, f_00444f30): Moto Racer's 7 control rows have
+// nav = 0xffffffff (mouse-only) and [0x53f790] never advances after a joystick binding, so
+// gamepad-only devices get stuck on row 0 (Accelerate). Track page 12 in JOYPAD (1) / JOYSTICK (2)
+// mode, wait for release between presses, auto-advance [0x53f790] + [menu + 0x10] (switching
+// [menu + 4] = 0 out of mouse mode so cursor & Accept highlight cleanly), and land on Accept
+// (item 0, row 7) once all 7 controls are filled.
+constexpr int kConfigPage = 12;
+constexpr uint32_t CONFIG_MODE = 0x4e90d0;   // 0 = keyboard, 1 = joypad, 2 = joystick
+constexpr uint32_t CONFIG_ROW = 0x53f790;    // 0..6 active row; 7 = all filled (Accept)
+constexpr uint32_t MENU_OBJ = 0x4dc0c4;
+constexpr uint32_t MENU_MOUSE_MODE = 0x4;    // 1 = mouse mode (set by f_00409eb0), 0 = cursor mode
+constexpr uint32_t MENU_CURSOR = 0x10;       // 0 = Accept, 1..7 = rows 0..6
+
+struct ConfigBind {
+    bool active = false;
+    bool wait_release = false;
+    int pending_row = -1;
+} cfg;
+
+bool on_joy_config_page() {
+    uint32_t pages = RD32(MENU_OBJ);
+    return pages && RD32(pages) && RD32(pages + 0x3c) == static_cast<uint32_t>(kConfigPage) && RD32(CONFIG_MODE) != 0;
+}
+
+void cfg_set_row(uint32_t row) {
+    WR32(CONFIG_ROW, row);
+    if (uint32_t m = RD32(MENU_OBJ)) {
+        WR32(m + MENU_MOUSE_MODE, 0);
+        WR32(m + MENU_CURSOR, row < 7 ? row + 1 : 0);
+    }
+}
+
+void cfg_ensure_entered() {
+    if (!on_joy_config_page()) {
+        cfg.active = false;
+        cfg.wait_release = false;
+        cfg.pending_row = -1;
+        return;
+    }
+    if (!cfg.active) {
+        cfg.active = true;
+        cfg.wait_release = true;   // ignore Cross still held from opening Options > config
+        cfg.pending_row = -1;
+        cfg_set_row(0);
+        log("controller config: started on row 0 (auto-advance enabled)\n");
+    }
+}
+
+void cfg_frame_tick() {
+    cfg_ensure_entered();
+    if (!cfg.active || cfg.pending_row < 0) return;
+    const uint32_t next = static_cast<uint32_t>(cfg.pending_row);
+    cfg.pending_row = -1;
+    cfg_set_row(next);
+}
+
+int32_t decode_joy_input(uint32_t ax, uint32_t ay, uint32_t buttons) {
+    // Matches f_00418c60 + dec eax at 0x4450c2 / 0x44510c
+#ifdef __vita__
+    constexpr int kNumButtons = 14;   // 0..7 buttons, 8..9 unused, 10..13 Right Stick (Up/Down/Left/Right)
+#else
+    constexpr int kNumButtons = 10;
+#endif
+    for (int i = 0; i < kNumButtons; i++)
+        if (buttons & (1u << i)) return i;
+    if (ax < 0x2000u) return -2;
+    if (ax > 0xdfffu) return -3;
+    if (ay < 0x2000u) return -4;
+    if (ay > 0xdfffu) return -5;
+    return -1;
+}
+
+bool config_input_accepted(uint32_t mode, uint32_t row, int32_t inp) {
+    if (inp == -1) return false;
+    if (mode == 1) return true;   // JOYPAD mode (0x44508c): any button or axis
+    switch (row) {                // JOYSTICK mode (0x445136..0x445253)
+    case 0: case 1: return inp >= 0 || inp <= -4;   // Accelerate / Brake: buttons or Y axis
+    case 2: case 3: return inp > -4;                // Turn Left / Right: buttons or X axis
+    case 4: case 5: return inp >= 0;                // Higher / Lower Gear: buttons only
+    case 6:         return true;                    // Turbo / Stunts: anything
+    default:        return false;
+    }
+}
+
+void joy_config_filter(uint32_t &ax, uint32_t &ay, uint32_t &buttons, uint32_t &count, uint32_t &pov) {
+    if (!on_joy_config_page()) {
+        if (cfg.active) cfg_ensure_entered();
+        return;
+    }
+    cfg_ensure_entered();
+    // Never bind Start (bit 7): Start always exits/saves via Accept (VK_ESCAPE).
+    if (buttons & (1u << 7)) {
+        buttons &= ~(1u << 7);
+        if (count > 0) count--;
+    }
+    const int32_t inp = decode_joy_input(ax, ay, buttons);
+    auto neutralize = [&] {
+        ax = 0x7FFFu;
+        ay = 0x7FFFu;
+        buttons = 0;
+        count = 0;
+        pov = 0xFFFFu;
+    };
+    if (cfg.wait_release) {
+        if (inp == -1) cfg.wait_release = false;
+        neutralize();
+        return;
+    }
+    const uint32_t row = RD32(CONFIG_ROW);
+    const uint32_t mode = RD32(CONFIG_MODE);
+    if (row >= 7 || cfg.pending_row >= 0) {
+        neutralize();
+        return;
+    }
+    if (config_input_accepted(mode, row, inp)) {
+        cfg.wait_release = true;
+        cfg.pending_row = static_cast<int>(row + 1);
+#ifdef __vita__
+        if (inp >= w32::kJoyButtonRStickUp && inp <= w32::kJoyButtonRStickRight) {
+            const int dir = inp - w32::kJoyButtonRStickUp;
+            static const char *const kRStickIniKeys[4] = {
+                "RightStickUp", "RightStickDown", "RightStickLeft", "RightStickRight"};
+            if (settings::get().right_stick[dir] != settings::RightStickAction::Off) {
+                settings::edit().right_stick[dir] = settings::RightStickAction::Off;
+                settings::save(kRStickIniKeys[dir], "off");
+                log("controller config: cleared %s (mapped to driving row %u)\n", kRStickIniKeys[dir], row);
+            }
+        }
+#endif
+        log("controller config: row %u <- input %d (advancing to %s)\n", row, inp,
+            row + 1 < 7 ? "next row" : "Accept");
+        return;   // let f_00444f30 bind this single input natively
+    }
+    neutralize();
+}
+
+bool joy_config_active() { return on_joy_config_page(); }
+
+bool rstick_dir_mapped(int dir) {
+#ifdef __vita__
+    if (dir < 0 || dir >= 4) return false;
+    const int32_t want = w32::kJoyButtonRStickUp + dir;
+    for (uint32_t i = 0; i < 7; i++) {
+        if (static_cast<int32_t>(RD32(BINDINGS + 8 * i + 4)) == want) return true;
+    }
+#else
+    (void)dir;
+#endif
+    return false;
+}
+
+void sync_right_stick_conflicts() {
+#ifdef __vita__
+    static const char *const kRStickIniKeys[4] = {
+        "RightStickUp", "RightStickDown", "RightStickLeft", "RightStickRight"};
+    for (int dir = 0; dir < 4; dir++) {
+        if (rstick_dir_mapped(dir) && settings::get().right_stick[dir] != settings::RightStickAction::Off) {
+            settings::edit().right_stick[dir] = settings::RightStickAction::Off;
+            settings::save(kRStickIniKeys[dir], "off");
+            log("controller: cleared %s (mapped in Controller Config)\n", kRStickIniKeys[dir]);
+        }
+    }
+#endif
+}
+
+bool joy_config_accept_ready() {
+    return cfg.active && on_joy_config_page() && !cfg.wait_release && RD32(CONFIG_ROW) >= 7;
+}
+
+void joy_config_restart() {
+    if (!on_joy_config_page()) return;
+    cfg.active = true;
+    cfg.wait_release = true;
+    cfg.pending_row = -1;
+    cfg_set_row(0);
+    log("controller config: restarted at row 0\n");
 }
 
 // The title screen's line above the logo, drawn by the game's font from this .data string (0x446f85):
@@ -510,7 +918,26 @@ void patch_image() {
 extern "C" void __gcov_dump(void);
 #endif
 
+// TOP 5 / Best Times (page 9): f_00409eb0 enters in mouse mode ([menu + 4] = 1) with no button
+// focused ([menu + 0x10] = -1). f_0044d540 ignores WM_CHAR initials while [menu + 4] != 0, and
+// Continue (button 0) has hotkey = -1 so Cross is ignored while cursor == -1. Auto-activate keyboard
+// mode on entry (and focus Continue whenever initials aren't active) so gamepad controls work at once.
+void top5_frame_tick() {
+    if (menu_page() != 9) return;
+    uint32_t m = RD32(MENU_OBJ);
+    if (!m) return;
+    if (initials_entry_active()) {
+        if (RD32(m + MENU_MOUSE_MODE) != 0) WR32(m + MENU_MOUSE_MODE, 0);
+    } else if (RD32(m + MENU_CURSOR) == 0xFFFFFFFFu) {
+        WR32(m + MENU_MOUSE_MODE, 0);
+        WR32(m + MENU_CURSOR, 0);
+    }
+}
+
 void frame_tick() {
+    if (menu_page() >= 0) restore_counter_after_finish("menu");
+    cfg_frame_tick();
+    top5_frame_tick();
     // The transformed-vertex pool has no limit check in the game (RECOMP_VERTEX_POOL, GitHub issue #14):
     // say so once if a frame comes near the end of the recomp's larger pool.
     {
@@ -573,7 +1000,10 @@ void frame_tick() {
     if (!active() || !RD32(MODE_COUNT)) return;   // before the game enumerated display modes
     load_state();
     if (!defaults_applied && options_loaded) apply_first_run_defaults();
-    if (options_loaded) apply_controller_preset();
+    if (options_loaded) {
+        apply_controller_preset();
+        sync_right_stick_conflicts();
+    }
     if (options_loaded && psp_profile() && remembered[1].w != 480) {
         WR32(MODE_169, 1);
         remembered[1] = {480, 360};
@@ -690,6 +1120,8 @@ AiLod &ai_lod() {
 
 void ai_lod_race_setup() {
     AiLod &l = ai_lod();
+    l.player = 0x584421;
+    l.restore = false;
     for (uint32_t i = 0; i < 32; i++) l.acc[i] = 0.f, l.warm[i] = 0;
 }
 

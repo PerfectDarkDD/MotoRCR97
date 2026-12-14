@@ -128,6 +128,15 @@ if(PSP)
   if(TARGET gamecode)
     target_compile_options(gamecode PRIVATE -G0 -fno-math-errno)
   endif()
+elseif(VITA)
+  include("${VITASDK}/share/vita.cmake")
+  add_compile_definitions(RECOMP_COMPACT_GUEST)
+  set(MOTORACER_VITA_HEAP_KB 32768 CACHE STRING "PS Vita: guest heap size in KB")
+  add_compile_definitions(RECOMP_GUEST_HEAP_KB=${MOTORACER_VITA_HEAP_KB})
+  add_compile_options(-fno-math-errno)
+  if(TARGET gamecode)
+    target_compile_options(gamecode PRIVATE -fno-math-errno)
+  endif()
 endif()
 option(MOTORACER_COUNT_INSNS "Count executed x86 instructions (slow)" OFF)
 option(MOTORACER_CHECK_SAVED "Check the translator's register-spill assumptions at run time" OFF)
@@ -169,6 +178,32 @@ elseif(PSP)
   add_library(sdl3_headers INTERFACE)
   target_include_directories(sdl3_headers INTERFACE ${SDL3_INCLUDES})
   set(SDL3_TARGET sdl3_headers)
+elseif(VITA)
+  # PS Vita: SDL3 headers only; runtime/src/vita/sdl_vita.cpp implements the subset the runtime uses
+  # directly on VitaSDK APIs (sceCtrl, sceAudioOut, sceKernel).
+  set(SDL3_INCLUDE_DIR "" CACHE PATH "Path to SDL3 include directory (containing SDL3/SDL.h) for PS Vita")
+  if(SDL3_INCLUDE_DIR)
+    set(_vita_sdl3_inc "${SDL3_INCLUDE_DIR}")
+  else()
+    set(_sdl3_ver "3.4.16")
+    set(_sdl3_dir "${CMAKE_BINARY_DIR}/_deps/sdl3-headers")
+    set(_sdl3_inc "${_sdl3_dir}/SDL3-${_sdl3_ver}/include")
+    if(NOT EXISTS "${_sdl3_inc}/SDL3/SDL.h")
+      set(_sdl3_tgz "${_sdl3_dir}/SDL3-${_sdl3_ver}.tar.gz")
+      file(MAKE_DIRECTORY "${_sdl3_dir}")
+      message(STATUS "Fetching SDL3 ${_sdl3_ver} headers for PS Vita...")
+      file(DOWNLOAD
+        "https://github.com/libsdl-org/SDL/releases/download/release-${_sdl3_ver}/SDL3-${_sdl3_ver}.tar.gz"
+        "${_sdl3_tgz}"
+        EXPECTED_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68
+        TLS_VERIFY ON)
+      file(ARCHIVE_EXTRACT INPUT "${_sdl3_tgz}" DESTINATION "${_sdl3_dir}")
+    endif()
+    set(_vita_sdl3_inc "${_sdl3_inc}")
+  endif()
+  add_library(sdl3_headers INTERFACE)
+  target_include_directories(sdl3_headers INTERFACE "${_vita_sdl3_inc}")
+  set(SDL3_TARGET sdl3_headers)
 else()
   find_package(SDL3 REQUIRED CONFIG)
   set(SDL3_TARGET SDL3::SDL3)
@@ -195,13 +230,19 @@ elseif(PSP)
   list(APPEND RUNTIME_SOURCES ${PLAT}/psp.cpp ${PLAT}/stack_mips.S runtime/src/psp/ge.cpp
        runtime/src/psp/gpu_psp.cpp runtime/src/psp/d3d_ge.cpp runtime/src/psp/sdl_psp.cpp
        runtime/src/psp/malloc_trace.cpp runtime/src/psp/mp3_psp.cpp)
+elseif(VITA)
+  # no SDL_GPU on the PS Vita: runtime/src/vita/ replaces the SDL_GPU presenter and Direct3D backend
+  list(REMOVE_ITEM RUNTIME_SOURCES ${CMAKE_SOURCE_DIR}/runtime/src/host/host_gpu.cpp
+       ${CMAKE_SOURCE_DIR}/runtime/src/dx/d3d_gpu.cpp ${CMAKE_SOURCE_DIR}/runtime/src/gpu/shaders.cpp)
+  list(APPEND RUNTIME_SOURCES ${PLAT}/vita.cpp runtime/src/vita/sdl_vita.cpp
+       runtime/src/vita/gpu_vita.cpp runtime/src/vita/d3d_vita.cpp)
 elseif(UNIX)
   list(APPEND RUNTIME_SOURCES ${PLAT}/posix.cpp ${PLAT}/paths_xdg.cpp ${PLAT}/launchers_xdg.cpp)
 else()
   message(FATAL_ERROR "no platform adapters for ${CMAKE_SYSTEM_NAME} yet (see docs/notes/15-ports-plan.md)")
 endif()
-if(WIN32 OR PSP)
-  # Windows: the deep stack is a fiber (win32.cpp); PSP: stack_mips.S (above)
+if(WIN32 OR PSP OR VITA)
+  # Windows: fiber (win32.cpp); PSP: stack_mips.S / kernel thread; PS Vita: kernel thread (vita.cpp)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64")
   list(APPEND RUNTIME_SOURCES ${PLAT}/stack_arm64.S)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
@@ -272,6 +313,11 @@ if(PSP)
     target_compile_definitions(motoracer PRIVATE RECOMP_MALLOC_TRACE)
     target_link_options(motoracer PRIVATE -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=memalign,--wrap=free)
   endif()
+elseif(VITA)
+  target_link_libraries(motoracer PRIVATE
+    vitaGL vitashark SceShaccCgExt taihen_stub SceShaccCg_stub SceGxm_stub SceKernelDmacMgr_stub
+    SceCommonDialog_stub SceAppMgr_stub SceDisplay_stub SceCtrl_stub SceAudio_stub ScePower_stub
+    SceSysmodule_stub mathneon m)
 endif()
 
 get_filename_component(GAME_DIR_FOR_ICON "${GAME_EXE}" DIRECTORY)
@@ -305,6 +351,43 @@ if(PSP)
   else()
     create_pbp_file(TARGET motoracer TITLE "Moto Racer Recompiled" MEMSIZE 1)
   endif()
+endif()
+
+if(VITA)
+  vita_create_self(eboot.bin motoracer)
+  set(VITA_LIVEAREA_DIR "${CMAKE_SOURCE_DIR}/livearea" CACHE PATH "PS Vita LiveArea/splash/manual assets")
+  set(_vita_vpk_files "")
+  if(EXISTS "${VITA_LIVEAREA_DIR}/icon0.png")
+    list(APPEND _vita_vpk_files FILE "${VITA_LIVEAREA_DIR}/icon0.png" "sce_sys/icon0.png")
+  endif()
+  if(EXISTS "${VITA_LIVEAREA_DIR}/pic0.png")
+    list(APPEND _vita_vpk_files FILE "${VITA_LIVEAREA_DIR}/pic0.png" "sce_sys/pic0.png")
+  endif()
+  if(EXISTS "${VITA_LIVEAREA_DIR}/livearea/contents/bg.png" AND EXISTS "${VITA_LIVEAREA_DIR}/livearea/contents/startup.png")
+    set(_vita_template_xml "${CMAKE_SOURCE_DIR}/packaging/vita/template.xml")
+    if(EXISTS "${VITA_LIVEAREA_DIR}/livearea/contents/template.xml")
+      set(_vita_template_xml "${VITA_LIVEAREA_DIR}/livearea/contents/template.xml")
+    endif()
+    list(APPEND _vita_vpk_files
+      FILE "${_vita_template_xml}" "sce_sys/livearea/contents/template.xml"
+      FILE "${VITA_LIVEAREA_DIR}/livearea/contents/bg.png" "sce_sys/livearea/contents/bg.png"
+      FILE "${VITA_LIVEAREA_DIR}/livearea/contents/startup.png" "sce_sys/livearea/contents/startup.png"
+    )
+    if(EXISTS "${VITA_LIVEAREA_DIR}/livearea/contents/bgm.at9")
+      list(APPEND _vita_vpk_files FILE "${VITA_LIVEAREA_DIR}/livearea/contents/bgm.at9" "sce_sys/livearea/contents/bgm.at9")
+    endif()
+  endif()
+  file(GLOB _vita_manual_pages "${VITA_LIVEAREA_DIR}/manual/*.png")
+  list(SORT _vita_manual_pages)
+  foreach(_mp IN LISTS _vita_manual_pages)
+    get_filename_component(_mp_name "${_mp}" NAME)
+    list(APPEND _vita_vpk_files FILE "${_mp}" "sce_sys/manual/${_mp_name}")
+  endforeach()
+  vita_create_vpk(MotoRCR97.vpk "MRCR00001" eboot.bin
+    VERSION "01.00"
+    NAME "MotoRCR97"
+    ${_vita_vpk_files}
+  )
 endif()
 
 # `cmake --build build/cmake --target app` -> build/cmake/MotoRacer.app

@@ -49,6 +49,7 @@ struct Track {
     bool audio = false;
     std::string path;
     uint32_t data_offset = 44;        // byte offset of PCM data in the WAV
+    uint32_t data_len = 0;            // byte length of PCM data in the WAV
     bool mp3 = false;                 // path is NN.mp3 (decoded by host::open_mp3_track)
 };
 
@@ -67,31 +68,45 @@ int cur_track = -1;
 uint64_t cur_off = 0;   // track PCM position after the last read (a seek only when playback jumps)
 std::atomic<bool> playing{false}, finished{false};
 bool paused = false;
+bool suspended = false;          // OS sleep: output silence without advancing pos until resumed
+bool need_reopen = false;        // reopen cur_src lazily (e.g. after Vita ux0: sleep remount)
+uint64_t reopen_after_ms = 0;    // retry cooldown while storage finishes remounting
+int reopen_retries = 0;
+constexpr int kMaxReopenRetries = 65;   // ~10 s of retries at 150 ms
 uint32_t notify_hwnd = 0;
 
 // An audio track's PCM straight from the WAV file.
 class WavTrack final : public host::TrackDecoder {
 public:
-    WavTrack(FILE *f, uint32_t data_offset) : f(f), base(data_offset) {
+    WavTrack(FILE *f, uint32_t data_offset, uint32_t data_len) : f(f), base(data_offset), len(data_len) {
         // big reads, few of them: on the PSP each read goes to the memory stick from the audio
         // thread (4 KB per 23 ms block crackled while the game loaded files)
         setvbuf(f, nullptr, _IOFBF, 32 * 1024);
     }
     ~WavTrack() override { fclose(f); }
     int read(uint8_t *dst, int bytes) override {
-        return static_cast<int>(fread(dst, 1, static_cast<size_t>(bytes), f));
+        const size_t got = fread(dst, 1, static_cast<size_t>(bytes), f);
+        if (got == 0 && bytes > 0 && (ferror(f) || pcm_pos < len)) return -1;   // broken/invalidated fd (e.g. sleep)
+        if (got < static_cast<size_t>(bytes) && ferror(f)) return -1;
+        pcm_pos += got;
+        return static_cast<int>(got);
     }
-    void seek(uint64_t pcm_byte) override { fseek(f, static_cast<long>(base + pcm_byte), SEEK_SET); }   // drops the stdio buffer
+    void seek(uint64_t pcm_byte) override {
+        pcm_pos = pcm_byte;
+        fseek(f, static_cast<long>(base + pcm_byte), SEEK_SET);   // drops the stdio buffer
+    }
 
 private:
     FILE *f;
     uint32_t base;
+    uint32_t len;
+    uint64_t pcm_pos = 0;
 };
 
 std::unique_ptr<host::TrackDecoder> open_track(const Track &t) {
     if (t.mp3) return host::open_mp3_track(t.path);
     FILE *f = fopen(t.path.c_str(), "rb");
-    return f ? std::make_unique<WavTrack>(f, t.data_offset) : nullptr;
+    return f ? std::make_unique<WavTrack>(f, t.data_offset, t.data_len) : nullptr;
 }
 
 uint32_t disc_end() { return tracks.empty() ? 0 : tracks.back().start + tracks.back().length; }
@@ -104,7 +119,7 @@ void load_mp3_tracks(uint32_t next) {
         char name[32];
         unsigned frames = 0;
         if (sscanf(l.c_str(), "%31s %u", name, &frames) != 2 || !frames) continue;
-        Track tr{next, frames, true, host_path(name), 0, true};
+        Track tr{next, frames, true, host_path(name), 0, 0, true};
         tracks.push_back(tr);
         next += tr.length;
     }
@@ -136,11 +151,12 @@ void load_disc() {
             fseek(f, len + (len & 1), SEEK_CUR);
         }
         fclose(f);
-        Track tr{next, data_len / BYTES_PER_FRAME, true, p, data_off};
+        Track tr{next, data_len / BYTES_PER_FRAME, true, p, data_off, data_len, false};
         tracks.push_back(tr);
         next += tr.length;
     }
-    log("CD: virtual disc with %zu tracks (%u audio), %u frames\n", tracks.size(), static_cast<unsigned>(tracks.size() - 1), disc_end());
+    log("CD: virtual disc with %u tracks (%u audio), %u frames\n", static_cast<unsigned>(tracks.size()),
+        static_cast<unsigned>(tracks.size() - 1), disc_end());
 }
 
 int track_at(uint32_t frame) {
@@ -185,7 +201,7 @@ uint32_t decode(uint32_t v) {
 int pull(uint8_t *dst, int bytes) {
     std::lock_guard<std::mutex> lock(mu);
     int written = 0;
-    while (written < bytes && playing && !paused) {
+    while (written < bytes && playing && !paused && !suspended) {
         if (pos >= play_end) { playing = false; finished = true; break; }
         int t = track_at(pos);
         if (t < 0 || !tracks[t].audio) {   // data track / gaps: play silence
@@ -194,21 +210,54 @@ int pull(uint8_t *dst, int bytes) {
             written += n;
             frame_carry += static_cast<uint32_t>(n);
         } else {
-            if (t != cur_track) {
+            if (t != cur_track || need_reopen || !cur_src) {
+                const bool reopening = (t == cur_track) && (need_reopen || !cur_src);
+                if (reopening && SDL_GetTicks() < reopen_after_ms) {
+                    memset(dst + written, 0, static_cast<size_t>(bytes - written));
+                    written = bytes;
+                    break;   // wait for storage remount without advancing pos
+                }
                 cur_src.reset();   // one decoder at a time
                 cur_src = open_track(tracks[t]);
                 cur_track = t;
                 cur_off = ~0ull;
+                if (!cur_src) {
+                    if (reopening && reopen_retries < kMaxReopenRetries) {
+                        reopen_retries++;
+                        need_reopen = true;
+                        reopen_after_ms = SDL_GetTicks() + 150;
+                        memset(dst + written, 0, static_cast<size_t>(bytes - written));
+                        written = bytes;
+                        break;
+                    }
+                    playing = false;
+                    finished = true;
+                    break;
+                }
+                if (reopening) rt::log_queued("CD: reopened track %d at frame %u after %d retries\n", t + 1, pos, reopen_retries);
+                need_reopen = false;
+                reopen_retries = 0;
             }
-            if (!cur_src) { playing = false; finished = true; break; }
             const uint64_t off = static_cast<uint64_t>(pos - tracks[t].start) * BYTES_PER_FRAME + frame_carry;
             if (off != cur_off) cur_src->seek(off);
             uint32_t frames_left_track = tracks[t].start + tracks[t].length - pos;
             uint32_t frames_left = std::min(frames_left_track, play_end - pos);
             uint64_t avail = static_cast<uint64_t>(frames_left) * BYTES_PER_FRAME - frame_carry;
             int n = static_cast<int>(std::min<uint64_t>(static_cast<uint64_t>(bytes - written), avail));
+            // < 0 signals a broken/invalidated fd (e.g. PS Vita sleep): freeze pos and retry reopening.
+            const int r = cur_src->read(dst + written, n);
+            if (r < 0) {
+                cur_src.reset();
+                need_reopen = true;
+                reopen_retries = 0;
+                reopen_after_ms = SDL_GetTicks() + 150;
+                rt::log_queued("CD: track %d read error at frame %u, scheduling reopen\n", t + 1, pos);
+                memset(dst + written, 0, static_cast<size_t>(bytes - written));
+                written = bytes;
+                break;
+            }
             // past the decoded end (MP3 encoder padding / delay): silence up to the WAV length
-            const int got = std::max(0, cur_src->read(dst + written, n));
+            const int got = r;
             cur_off = off + static_cast<uint64_t>(n);
             if (got < n) memset(dst + written + got, 0, static_cast<size_t>(n - got));
             written += n;
@@ -249,6 +298,9 @@ void start_playback(uint32_t from, uint32_t to) {
     play_end = std::min(to, disc_end());
     frame_carry = 0;
     paused = false;
+    suspended = false;
+    need_reopen = false;
+    reopen_retries = 0;
     finished = false;
     playing = true;
 }
@@ -346,6 +398,23 @@ namespace w32 {
 // Called from the message pump: delivers MM_MCINOTIFY when a play request completes.
 void cd_audio_tick() {
     if (finished.exchange(false)) notify(MCI_NOTIFY_SUCCESSFUL);
+}
+
+void cd_audio_on_suspend() {
+    std::lock_guard<std::mutex> lock(mu);
+    suspended = true;
+    cur_src.reset();
+    need_reopen = true;
+    reopen_retries = 0;
+}
+
+void cd_audio_on_resume() {
+    std::lock_guard<std::mutex> lock(mu);
+    suspended = false;
+    cur_src.reset();
+    need_reopen = true;
+    reopen_retries = 0;
+    reopen_after_ms = SDL_GetTicks() + 150;
 }
 }  // namespace w32
 

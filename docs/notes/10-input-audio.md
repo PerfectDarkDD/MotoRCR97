@@ -100,13 +100,18 @@ Owner played through menus (mouse + keyboard) and a race (keyboard): sound effec
 
 ## Speedometer style and the hidden speedometer (owner report, Steam Deck, 2026-10-16)
 - **Symptom:** after some races the speedometer/tachometer was gone, in every later race (also after restarts).
-- **Cause (original game feature):** the in-race key handler (`0x431250`, a switch on the VK code at
+- **Cause (original game feature + post-race bug):** the in-race key handler (`0x431250`, a switch on the VK code at
   `0x431460`, jump table `0x4325c4`, index bytes `0x432668`) cycles the speedometer on **F7** (`0x432107`):
   `CounterType` (`0x4f0dcc`) 1 (analog dials) → 2 (digital KMH readout) → hidden (`ShowCounter` `0x4f0dc8` = 0)
-  → 1. Both are options (read at `0x42b3a1`/`0x42b3c4`), saved to `CONFIG.BPT` on exit, so a hidden
-  speedometer stays hidden. The draw routine `0x484810` returns early when `ShowCounter` is 0. Only this
-  handler writes `ShowCounter` (besides the options load). How F7 reached the game on the Deck is unknown (none of
-  the runtime's gamepad mappings sends it).
+  → 1. Both are options (read at `0x42b3a1`/`0x42b3c4`), saved to `CONFIG.BPT` on exit (`0x42dd5b`/`0x42dd86`),
+  so a hidden speedometer stays hidden. The draw routine `0x484810` returns early when `ShowCounter` is 0.
+  **Why it disappeared on its own after some races**: crossing the finish line (`0x412960` at `0x4129c9`)
+  saves `ShowCounter` to `[0x4dbe38]`, sets `[0x504ea0] = 1` (post-race victory cruise), and temporarily writes
+  `ShowCounter = 0` (`0x412a3a`). Leaving back to menus before the podium completes (`0x412c0c`) leaves
+  `ShowCounter = 0` — quitting writes `0` to `CONFIG.BPT`, and starting another race clears `[0x504ea0] = 0` in
+  `0x410120` (`0x410258`) without restoring `ShowCounter`. Fixed in `game_hooks.cpp` by restoring `ShowCounter`
+  from `[0x4dbe38]` on returning to menus (`frame_tick`) or starting a new race (`game_hook_race_start`), and
+  exposed as a `SPEEDOMETER` (`DIALS` / `DIGITAL` / `HIDDEN`) row in **Options › Recomp**.
 - **Other in-race keys** in the same switch (behaviour not yet documented): Tab, Shift, Ctrl, Pause, Esc,
   Insert, A, D, F, G, H, J, K, L, P, S, T, U, V, numpad `*` `+` `-` `/`, F1–F12.
 - **Gamepad access:** a pad has no F7, so **Back** (View on Xbox / Steam Deck) sends F7 during races.

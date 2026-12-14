@@ -179,6 +179,15 @@ void present_rgb16(const uint8_t *px, int w, int h, int pitch, bool rgb555) {
     game::frame_tick();
     limit_frame_rate();
     return;
+#elif defined(__vita__)
+    static const bool snap = getenv("MOTORACER_SNAPSHOT_DIR") != nullptr;
+    if (!rgb555 && !snap) {
+        gpu::present_rgb16(px, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(pitch), false);
+        frames++;
+        game::frame_tick();
+        limit_frame_rate();
+        return;
+    }
 #endif
     rgba.resize(static_cast<size_t>(w) * h);
     for (int y = 0; y < h; y++) {

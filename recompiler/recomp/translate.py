@@ -171,6 +171,10 @@ GAME_HOOKS = {
     # Race setup (0x47b542): the opponent count 0x542874 has just been chosen (23, 1 with OPPONENTS
     # off, 11 in one mode; -NbComp only applies to another start path); dev override.
     0x47B5AF: "game_hook_opponents",
+    # Race / replay start (0x411309, right before 0x4577c0 live-record reset / 0x4577e0 replay
+    # playback reset): deterministically resets AI LOD, AI speed carry, and fixed-step state so
+    # replays match live races tick-for-tick (game_hooks.cpp / fixed_step.cpp).
+    0x411309: "game_hook_race_start",
     # Per-frame bike loop 0x47df40, next opponent (also reached after a skipped update): restores the
     # frame time the AI level of detail changed for one update (game_hooks.cpp)
     0x47E1BB: "game_hook_ai_lod_after",
@@ -200,6 +204,10 @@ GAME_HOOKS = {
     # texture loader 0x41c050: after the 24-bit row loop (check mode compares, native_load.cpp)
     0x41D08D: "native_rgb_row_check",
     0x4C3E79: "native_formatv_len_check",   # after CString::FormatV's length estimate (check mode)
+    # Race joystick decoder (0x411b30), right after the button/axis pass and before returning to
+    # 0x4118f6 (bike copy + replay recorder): injects analog Right Stick throttle/brake on Vita
+    # when Accelerate/Brake is bound to Right Stick virtual buttons 10..13 in JOYSTICK mode.
+    0x411E63: "game_hook_joy_analog_y",
 }
 
 # MSVC CRT _ftol (fnstcw / fldcw truncate / fistp qword / restore): calls are inlined (FTOL in recomp.h).
@@ -297,9 +305,10 @@ GAME_JUMP_HOOKS = {
     # Per-frame bike loop 0x47df40: an opponent's full update (0x45d540) about to be called -> the AI
     # level of detail may skip it this frame (game_hooks.cpp)
     0x47E189: ("game_hook_ai_lod", 0x47E1BB),
-    # Race frame 0x47d660, the race is on (past the clock and the in-race windows): no 30 Hz logic step
-    # due -> straight to the draw call (fixed_step.cpp)
-    0x47D790: ("game_hook_step_gate", 0x47DA4E),
+    # Race frame 0x47d660, right before [vtable + 0x10] (0x4116f0: live input/replay recording and
+    # replay frame playback), past clock 0x4120e0, pause windows 0x4126a0, and replay UI checks
+    # 0x4121e0: no logic step due -> straight to the draw call (fixed_step.cpp)
+    0x47D781: ("game_hook_step_gate", 0x47DA4E),
     # CString::FormatV 0x4c3b8b: the buffer-length estimate loop natively (native_load.cpp)
     0x4C3BB2: ("native_formatv_len", 0x4C3E79),
 }

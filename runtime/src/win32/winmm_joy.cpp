@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "game/game_hooks.h"
 #include "game/settings.h"
 #include "win32.h"
 
@@ -27,7 +28,13 @@ constexpr uint32_t JOYERR_NOERROR = 0, JOYERR_PARMS = 165, JOYERR_UNPLUGGED = 16
 constexpr int MAX_JOYSTICKS = 16;
 constexpr int DEADZONE = 4000;
 
+#ifdef __vita__
+constexpr int NUM_BUTTONS = 14;   // 0..7 buttons, 8..9 unused triggers, 10..13 Right Stick (Up/Down/Left/Right)
+constexpr int RSTICK_PRESSED = 16384;
+constexpr int RSTICK_CONFIG_PRESSED = 20000;
+#else
 constexpr int NUM_BUTTONS = 10;
+#endif
 constexpr int TRIGGER_PRESSED = 16384;   // half of the 0..32767 trigger range
 
 // A connected controller: an SDL gamepad (a device SDL has a mapping for: Xbox, PlayStation, Switch,
@@ -94,10 +101,10 @@ void refresh_pads() {
             const size_t index = static_cast<size_t>(at - pads.begin());
             pads.insert(at, {p, nullptr, ids[i]});
 #ifndef __PSP__
-            log("gamepad %zu: %s (%04x:%04x)\n", index, SDL_GetGamepadName(p), SDL_GetGamepadVendor(p),
-                SDL_GetGamepadProduct(p));
+            log("gamepad %u: %s (%04x:%04x)\n", static_cast<unsigned>(index), SDL_GetGamepadName(p),
+                SDL_GetGamepadVendor(p), SDL_GetGamepadProduct(p));
 #else
-            log("gamepad %zu: %s\n", index, SDL_GetGamepadName(p));
+            log("gamepad %u: %s\n", static_cast<unsigned>(index), SDL_GetGamepadName(p));
 #endif
         }
     }
@@ -117,9 +124,9 @@ void refresh_pads() {
                 continue;
             }
             pads.push_back({nullptr, j, ids[i]});
-            log("joystick %zu (no gamepad mapping, raw axes / buttons): %s, %d axes, %d buttons, %d hats\n",
-                pads.size() - 1, SDL_GetJoystickName(j), SDL_GetNumJoystickAxes(j), SDL_GetNumJoystickButtons(j),
-                SDL_GetNumJoystickHats(j));
+            log("joystick %u (no gamepad mapping, raw axes / buttons): %s, %d axes, %d buttons, %d hats\n",
+                static_cast<unsigned>(pads.size() - 1), SDL_GetJoystickName(j), SDL_GetNumJoystickAxes(j),
+                SDL_GetNumJoystickButtons(j), SDL_GetNumJoystickHats(j));
         }
     }
     SDL_free(ids);
@@ -200,6 +207,8 @@ const char *pad_input_label(int32_t input) {
     refresh_pads();
     if (pads.empty() || !pads[0].g) return nullptr;
     SDL_Gamepad *g = pads[0].g;
+    const bool trig_axis = triggers_as_axis();
+#ifndef __vita__
     enum Family { XBOX, PLAYSTATION, NINTENDO } family = XBOX;
     switch (SDL_GetGamepadType(g)) {
     case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: family = PLAYSTATION; break;
@@ -211,10 +220,14 @@ const char *pad_input_label(int32_t input) {
     static const char *const shoulders[3][2] = {{"LB", "RB"}, {"L1", "R1"}, {"L", "R"}};
     static const char *const triggers[3][2] = {{"LT", "RT"}, {"L2", "R2"}, {"ZL", "ZR"}};
     static const char *const menu[3][2] = {{"Back", "Start"}, {"Share", "Options"}, {"Minus", "Plus"}};
-    const bool trig_axis = triggers_as_axis();
+#endif
     switch (input) {
+#ifdef __vita__
+    case -4: case -5: return nullptr;   // Vita has no analog L2/R2; show native up/down arrows for Y axis
+#else
     case -4: return trig_axis ? triggers[family][1] : nullptr;   // Y up: the right trigger (or the stick)
     case -5: return trig_axis ? triggers[family][0] : nullptr;
+#endif
     case 0: case 1: case 2: case 3: {   // south, east, west, north (joyGetPosEx order)
         static const SDL_GamepadButton face[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
                                                   SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
@@ -230,14 +243,36 @@ const char *pad_input_label(int32_t input) {
         default: return nullptr;
         }
     }
+#ifdef __vita__
+    case 4: return "L";
+    case 5: return "R";
+    case 6: return "Select";
+    case 7: return "Start";
+    case 8: case 9: (void)trig_axis; return nullptr;
+    case 10: return "R-Stick Up";
+    case 11: return "R-Stick Down";
+    case 12: return "R-Stick Left";
+    case 13: return "R-Stick Right";
+#else
     case 4: return shoulders[family][0];
     case 5: return shoulders[family][1];
     case 6: return menu[family][0];
     case 7: return menu[family][1];
     case 8: return trig_axis ? nullptr : triggers[family][1];   // buttons 9/10 in the digital mode
     case 9: return trig_axis ? nullptr : triggers[family][0];
+#endif
     default: return nullptr;
     }
+#endif
+}
+
+int pad_right_stick_axis(bool y_axis) {
+#ifdef __PSP__
+    (void)y_axis;
+    return 0;
+#else
+    if (pads.empty() || !pads[0].g) return 0;
+    return SDL_GetGamepadAxis(pads[0].g, y_axis ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_RIGHTX);
 #endif
 }
 }
@@ -299,6 +334,27 @@ STDCALL(WINMM, joyGetPosEx, 2) {
             if (SDL_GetGamepadButton(g, order[i])) { buttons |= 1u << i; count++; }
         if (!trig_axis && SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > TRIGGER_PRESSED) { buttons |= 1u << 8; count++; }
         if (!trig_axis && SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > TRIGGER_PRESSED) { buttons |= 1u << 9; count++; }
+#ifdef __vita__
+        const int rx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX);
+        const int ry = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY);
+        const bool in_cfg = game::joy_config_active();
+        const int thresh = in_cfg ? RSTICK_CONFIG_PRESSED : RSTICK_PRESSED;
+        if (in_cfg) {
+            // Pick the dominant axis while binding so slight diagonals map cleanly.
+            if (std::abs(ry) >= std::abs(rx)) {
+                if (ry < -thresh) { buttons |= 1u << 10; count++; }
+                else if (ry > thresh) { buttons |= 1u << 11; count++; }
+            } else {
+                if (rx < -thresh) { buttons |= 1u << 12; count++; }
+                else if (rx > thresh) { buttons |= 1u << 13; count++; }
+            }
+        } else {
+            if (ry < -thresh) { buttons |= 1u << 10; count++; }
+            if (ry > thresh) { buttons |= 1u << 11; count++; }
+            if (rx < -thresh) { buttons |= 1u << 12; count++; }
+            if (rx > thresh) { buttons |= 1u << 13; count++; }
+        }
+#endif
     }
 #ifndef __PSP__
     else if (SDL_Joystick *j = d->j) {   // raw joystick: axes 0 / 1, the first buttons, hat 0
@@ -322,8 +378,10 @@ STDCALL(WINMM, joyGetPosEx, 2) {
     else if (right) pov = 9000;
     else if (down) pov = 18000;
     else if (left) pov = 27000;
-    WR32(p + 8, to_axis(x));
-    WR32(p + 12, to_axis(y));
+    uint32_t ax = to_axis(x), ay = to_axis(y);
+    game::joy_config_filter(ax, ay, buttons, count, pov);
+    WR32(p + 8, ax);
+    WR32(p + 12, ay);
     WR32(p + 16, 0x7FFF);
     WR32(p + 20, 0x7FFF);
     WR32(p + 24, 0x7FFF);

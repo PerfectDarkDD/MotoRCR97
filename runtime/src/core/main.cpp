@@ -84,6 +84,24 @@ void load_psp_env() {
 }
 #endif
 
+#ifdef __vita__
+#include <psp2/power.h>
+// No environment on the PS Vita: dev settings (MOTORACER_AUTOKEYS, MOTORACER_PROF, ...) come
+// from vita_env.txt in ux0:data/MotoRCR97, one KEY=VALUE per line.
+void load_vita_env() {
+    if (FILE *f = fopen((plat::host().paths.data_dir() + "/vita_env.txt").c_str(), "r")) {
+        char line[2048];
+        while (fgets(line, sizeof line, f)) {
+            std::string l = line;
+            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+            size_t eq = l.find('=');
+            if (eq != std::string::npos && eq > 0) setenv(l.substr(0, eq).c_str(), l.substr(eq + 1).c_str(), 1);
+        }
+        fclose(f);
+    }
+}
+#endif
+
 #ifdef RECOMP_MALLOC_TRACE
 namespace rt { void malloc_trace_log(); }
 using rt::malloc_trace_log;
@@ -94,6 +112,12 @@ int main(int argc, char **argv) {
     scePowerSetClockFrequency(333, 333, 166);   // homebrew starts at 222 MHz
     psp_fpu::quiet();
     load_psp_env();
+#elif defined(__vita__)
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
+    load_vita_env();
 #endif
     open_log_file();
     if (getenv("MOTORACER_TRACE")) trace_imports = true;   // = --trace (the PSP has no command line)

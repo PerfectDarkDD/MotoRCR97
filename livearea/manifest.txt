@@ -1,0 +1,12 @@
+# Generated PS Vita LiveArea / Splash / Manual Manifest
+# Output: /home/csargabriel/work/csargabriel/vita-ports/MotoRacerRecomp/livearea
+# Custom assets dir: /home/csargabriel/work/csargabriel/vita-ports/MotoRacerRecomp/assets
+
+icon0.png                         128x128 8-bit type=3 (15809 B)  <- assets/icon2.jpeg
+livearea/contents/bg.png          840x500 8-bit type=3 (144673 B)  <- assets/card2.jpg
+livearea/contents/startup.png     280x158 8-bit type=3 (13949 B)  <- composed from assets/icon2.jpeg
+pic0.png                          960x544 8-bit type=3 (181401 B)  <- assets/card2.jpg
+manual/001.png                    960x544 8-bit type=3 (24830 B)  <- generated manual page 1/4 (MENU & SCREEN CONTROLS)
+manual/002.png                    960x544 8-bit type=3 (32040 B)  <- generated manual page 2/4 (DRIVING, CONFIG & RIGHT STICK)
+manual/003.png                    960x544 8-bit type=3 (26787 B)  <- generated manual page 3/4 (OPTIONS > RECOMP MENU)
+manual/004.png                    960x544 8-bit type=3 (29156 B)  <- generated manual page 4/4 (SLEEP/RESUME, FILES & TIPS)

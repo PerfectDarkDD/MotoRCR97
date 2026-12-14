@@ -1,18 +1,19 @@
 #include "core/textio.h"
 
-#include <cstdio>
+#include <algorithm>
+
+#include "platform/platform.h"
 
 namespace rt {
 
 bool read_file(const std::string &path, std::vector<uint8_t> &data) {
-    FILE *f = fopen(path.c_str(), "rb");
+    auto f = plat::host().fs.open(path, true, false, plat::Disposition::OpenExisting, nullptr);
     if (!f) return false;
     data.clear();
     uint8_t buf[16384];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) data.insert(data.end(), buf, buf + n);
-    fclose(f);
-    return true;
+    int64_t n;
+    while ((n = f->read(buf, sizeof buf)) > 0) data.insert(data.end(), buf, buf + n);
+    return n == 0;
 }
 
 bool read_lines(const std::string &path, std::vector<std::string> &lines) {
@@ -29,10 +30,16 @@ bool read_lines(const std::string &path, std::vector<std::string> &lines) {
 }
 
 bool write_file(const std::string &path, const std::string &data) {
-    FILE *f = fopen(path.c_str(), "wb");
+    auto f = plat::host().fs.open(path, false, true, plat::Disposition::CreateAlways, nullptr);
     if (!f) return false;
-    const bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
-    return fclose(f) == 0 && ok;
+    size_t off = 0;
+    while (off < data.size()) {
+        const uint32_t chunk = static_cast<uint32_t>(std::min<size_t>(data.size() - off, 65536));
+        const int64_t w = f->write(data.data() + off, chunk);
+        if (w <= 0) return false;
+        off += static_cast<size_t>(w);
+    }
+    return true;
 }
 
 }  // namespace rt

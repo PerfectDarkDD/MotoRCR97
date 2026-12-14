@@ -12,6 +12,7 @@ Living index of what we know. Each topic gets its own file; this one links them.
 - [dev/building.md](dev/building.md) — building from source (setup scripts, by hand), developer aids
 - [dev/architecture.md](dev/architecture.md) — how it works, repository layout, further reading
 - [dev/psp.md](dev/psp.md) — the PSP port: what differs, building by hand, `psp_env.txt` options, testing in PPSSPP and on hardware, profiling, PGO
+- [dev/psp_vita.md](dev/psp_vita.md) — the PS Vita port (`arm-vita-eabi` + `vitaGL`): what differs, building with VitaSDK, `vita_env.txt` options, hardware quirks, deploying `MotoRCR97.vpk`
 
 ## Source artifact
 
@@ -62,6 +63,29 @@ Not yet: Linux / Steam Deck, Windows, multiplayer (stubbed by decision), GDI tex
 - [decomp/](decomp/README.md) — decompilation notes: functions, record layouts and globals found by the native rewrites
 - [13-e2e-testing.md](notes/13-e2e-testing.md) — unattended E2E runs: scripted keys, snapshots, contact sheets, menu navigation facts
 - [15-ports-plan.md](notes/15-ports-plan.md) — Linux / Steam Deck / Windows ports: plan, platform adapters (P0 done), shader pipeline, risks
+
+## PS Vita notes index (`notes_vita/`)
+
+- [01-bringup-and-hardware-quirks.md](notes_vita/01-bringup-and-hardware-quirks.md) — VitaSDK bring-up, compact memory model, `vitaGL` + native Cg shaders, 8 core Vita hardware quirks (Runs 1–6)
+- [02-run07-bike-select-background.md](notes_vita/02-run07-bike-select-background.md) — Run 7: missing Bike Selection 2D background over 3D color clear
+- [03-run08-stale-track-bg-and-overlay.md](notes_vita/03-run08-stale-track-bg-and-overlay.md) — Run 8: stale Track Selection backdrop and post-3D UI overlays
+- [04-run09-menu-fix-race-slowdown.md](notes_vita/04-run09-menu-fix-race-slowdown.md) — Run 9: unconditional backdrop upload fixes menus but slows 3D races
+- [05-run10-cpu-dirty-gating.md](notes_vita/05-run10-cpu-dirty-gating.md) — Run 10: `cpu_dirty` gating restores race speed, reverts menus to black
+- [06-run11-flip-version-and-lock-analysis.md](notes_vita/06-run11-flip-version-and-lock-analysis.md) — Run 11: `game.EXE` lock/flip disassembly (`0x49a160`/`0x49a5a0`/`0x49b0e0`) and alternating black buffer root cause
+- [07-run12-menus-and-16-9-racing.md](notes_vita/07-run12-menus-and-16-9-racing.md) — Run 12: verified menus + smooth `640×360` 16:9 racing (`31–40.8 fps`) and scenery bottleneck analysis
+- [08-run13-vbo-ring-and-powervr-hsr.md](notes_vita/08-run13-vbo-ring-and-powervr-hsr.md) — Run 13: triple-buffered VBO/IBO ring, discard-free PowerVR HSR Cg shaders, locked `58.5–60.0 fps`
+- [09-run14-deterministic-replays.md](notes_vita/09-run14-deterministic-replays.md) — Run 14: deterministic 60 fps replays (`game_hook_step_gate` at `0x47d781`, `game_hook_race_start`)
+- [10-run15-16-native-960x540-and-speedometer.md](notes_vita/10-run15-16-native-960x540-and-speedometer.md) — Runs 15–16: native `960×540` locked at 60 fps + Speedometer victory-cruise restore & Recomp option
+- [11-run18-controller-config-and-joypad.md](notes_vita/11-run18-controller-config-and-joypad.md) — Run 18: Controller Config gamepad auto-advance (`ConfigBind`), native Vita labels, `JOYPAD` persistence
+- [12-run19-name-entry-hud-scaling-audit.md](notes_vita/12-run19-name-entry-hud-scaling-audit.md) — Run 19: Name Entry mapping, Race HUD scaling port, heap allocation overhead & replay regression analysis
+- [13-run20-zero-alloc-hud-and-camera-hotkeys.md](notes_vita/13-run20-zero-alloc-hud-and-camera-hotkeys.md) — Run 20: replay sync fix, zero-allocation HUD scaler, `Select` camera cycle & Right Stick hotkeys (`58.9–60.0 fps`)
+- [14-run21-vertex-pool-overflow.md](notes_vita/14-run21-vertex-pool-overflow.md) — Run 21: fixing Replay crash (`0xfffffd6b` IAT overwrite) by relocating `RECOMP_VERTEX_POOL` to `0x00800000`
+- [15-run22-2x-draw-distance-and-menu-ux.md](notes_vita/15-run22-2x-draw-distance-and-menu-ux.md) — Run 22: verified `2×` Draw Distance + 24 rivals & 4 gamepad menu/podium/TOP 5 UX fixes
+- [16-right-stick-analog-and-recomp-options.md](notes_vita/16-right-stick-analog-and-recomp-options.md) — Bindable Right Stick (`NUM_BUTTONS=14`), true analog Accelerate/Brake (`0x411E63`), Recomp menu conflict protection
+- [17-sleep-resume-handling.md](notes_vita/17-sleep-resume-handling.md) — PS Vita Sleep/Resume handling (self-healing `WavTrack`, power callback, log reopen, mid-race auto-pause)
+- [18-run23-26-menu-60fps-rgb565.md](notes_vita/18-run23-26-menu-60fps-rgb565.md) — Run 23 → 26: triple-buffered native PowerVR `RGB565` direct GPU uploads (menus & Bike Select locked at `59.9 fps`)
+- [19-run26-vitafile-self-healing-and-practice.md](notes_vita/19-run26-vitafile-self-healing-and-practice.md) — Run 26: post-sleep `.BKP` crash fix (`VitaFile` self-healing fd recovery) & Practice Laps / Time Attack controls
+- [20-livearea-vpk-and-motorcr97-packaging.md](notes_vita/20-livearea-vpk-and-motorcr97-packaging.md) — LiveArea, 4-page Digital Manual, default `livearea/` folder, `MotoRCR97.vpk` / bubble naming & `ux0:data/MotoRCR97/` migration
 
 ## Analysis tooling
 

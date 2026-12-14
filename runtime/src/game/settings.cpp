@@ -108,6 +108,20 @@ void load(const std::string &game_dir) {
         if (!strcasecmp(v->c_str(), "axis")) s.trigger_mode = TriggerMode::Axis;
         else if (!strcasecmp(v->c_str(), "buttons")) s.trigger_mode = TriggerMode::Buttons;
     }
+    if (auto v = get("recomp", "selectbutton")) {
+        if (!strcasecmp(v->c_str(), "camera")) s.select_button = SelectButton::Camera;
+        else if (!strcasecmp(v->c_str(), "speedometer")) s.select_button = SelectButton::Speedometer;
+    }
+    auto parse_rstick = [](const std::string &v, RightStickAction &out) {
+        if (!strcasecmp(v.c_str(), "off") || !strcasecmp(v.c_str(), "none") || v == "0") out = RightStickAction::Off;
+        else if (!strcasecmp(v.c_str(), "fps") || !strcasecmp(v.c_str(), "fpsinfo")) out = RightStickAction::FpsInfo;
+        else if (!strcasecmp(v.c_str(), "rearview") || !strcasecmp(v.c_str(), "rear")) out = RightStickAction::RearView;
+        else if (!strcasecmp(v.c_str(), "turnsigns") || !strcasecmp(v.c_str(), "signs")) out = RightStickAction::TurnSigns;
+        else if (!strcasecmp(v.c_str(), "trackmap") || !strcasecmp(v.c_str(), "map")) out = RightStickAction::TrackMap;
+    };
+    static const char *const kRStickKeys[4] = {"rightstickup", "rightstickdown", "rightstickleft", "rightstickright"};
+    for (int i = 0; i < 4; i++)
+        if (auto v = get("recomp", kRStickKeys[i])) parse_rstick(*v, s.right_stick[i]);
     if (auto v = get("recomp", "widescreen")) s.widescreen = strcasecmp(v->c_str(), "off") && strcasecmp(v->c_str(), "0");
     if (const char *e = getenv("MOTORACER_EXTRA_ARGS")) s.game_args += std::string(" ") + e;   // dev
     if (s.d3d) {

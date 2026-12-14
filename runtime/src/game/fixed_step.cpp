@@ -5,10 +5,13 @@
 // every frame rate. The owner's reference is the game's own 30 fps (its limiter's default; the PSP's
 // pace). Here the logic runs at exactly 30 steps a second with the frame times of a 30 fps race
 // (33 / 33 / 34 ms), whatever the display's rate, and the frames in between only draw:
-//   - jump hook 0x47d790 (the race is on: past the clock 0x4120e0, the in-race windows 0x4126a0 and the
-//     replay checks 0x4121e0, which still run every frame): no step due -> straight to the draw call at
-//     0x47da4e (the logic, the race-end gate 0x412a50 and the commentator 0x407420 are skipped); a step
-//     due -> the frame times become the 30 fps tick and the frame runs as the game wrote it;
+//   - jump hook 0x47d781 (past the clock 0x4120e0, the in-race windows 0x4126a0 and the replay UI
+//     checks 0x4121e0, which still run every frame, and right BEFORE [vtable + 0x10] = 0x4116f0,
+//     which records live inputs/dt into 0x558aa8 or pops the next replay frame): no step due ->
+//     straight to the draw call at 0x47da4e (skipping input recording/playback, logic, race-end
+//     gate 0x412a50 and commentator 0x407420); a step due -> for live races the frame times become
+//     the 30 fps tick (33 / 33 / 34 ms) BEFORE 0x4116f0 records them, and for replays 0x4116f0 pops
+//     one recorded frame paced by its recorded dt in 0x558aa8;
 //   - hooks 0x47da4e / 0x47da5d around the draw ([vtable + 0x20](frame time, -2)): the draw gets the
 //     real time since the last draw (in hundredths of a second, as the bike loop 0x47df40 leaves the
 //     frame time for the rest of the frame), so what it animates by time (the race-end place number,
@@ -38,6 +41,7 @@ namespace {
 
 #ifndef __PSP__
 constexpr uint32_t FRAME_MS = 0x4e980c, FRAME_F = 0x4e9808, SMOOTHED = 0x4dc150, REPLAY = 0x4e9834;
+constexpr uint32_t REPLAY_REC_LEN = 0x4e9838, REPLAY_PLAY_IDX = 0x4e983c, REPLAY_BUF = 0x558aa8, REPLAY_MAX = 0x4fb0;
 constexpr double TICK_MS = 1000.0 / 30;
 
 bool enabled() {
@@ -60,6 +64,9 @@ struct State {
     uint64_t emitted = 0;       // ms of frame time given to them (steps * 33.33, rounded)
     float smoothed = 0;         // the smoothed frame time 0x4dc150 as a 30 fps race has it
     bool smoothed_init = false;
+    float race_start_smoothed = static_cast<float>(TICK_MS);
+    bool have_race_smoothed = false;
+    double step_period = TICK_MS;   // duration (ms) of the current logic step (for interpolation)
     uint32_t saved_f = 0;       // the game's float frame time around the draw
     bool swapped = false;
     uint64_t draw_only = 0, logic = 0;
@@ -175,7 +182,10 @@ void set_frame_ms(uint32_t ms) {
     WR32(FRAME_MS, ms);
     WRF32(FRAME_F, static_cast<float>(ms));
     if (!st.smoothed_init) st.smoothed = RDF32(SMOOTHED), st.smoothed_init = true;
-    st.smoothed += (static_cast<float>(ms) - st.smoothed) * 0.125f;   // the game's own average ([0x4d0380])
+    // Match 0x41180f..0x411821 (replay smoothed-time update) in double -> float rounding so live
+    // races and replays evolve [0x4dc150] identically.
+    const double cur = static_cast<double>(st.smoothed);
+    st.smoothed = static_cast<float>(cur + (static_cast<double>(ms) - cur) * 0.125);
     WRF32(SMOOTHED, st.smoothed);
 }
 // ---------- interpolation between logic steps ----------
@@ -303,7 +313,40 @@ void interp_restore() {
 
 }  // namespace
 
-// Jump hook at 0x47d790: 1 = draw only this frame (continue at 0x47da4e).
+namespace game {
+
+void fixed_step_race_start(bool replay) {
+#ifndef __PSP__
+    st.acc = 0;
+    st.drew = false;
+    st.steps = st.emitted = 0;
+    st.this_draw_only = false;
+    st.last_call = st.last_step = 0;
+    st.step_period = TICK_MS;
+    ip.have_prev = false;
+    ip.written.clear();
+    if (!replay) {
+        float s0 = RDF32(SMOOTHED);
+        if (!(s0 >= 1.f && s0 <= 200.f)) s0 = static_cast<float>(TICK_MS);
+        st.race_start_smoothed = s0;
+        st.have_race_smoothed = true;
+        st.smoothed = s0;
+        st.smoothed_init = true;
+        WRF32(SMOOTHED, s0);
+    } else {
+        if (st.have_race_smoothed) WRF32(SMOOTHED, st.race_start_smoothed);
+        st.smoothed = RDF32(SMOOTHED);
+        st.smoothed_init = true;
+    }
+#else
+    (void)replay;
+#endif
+}
+
+}  // namespace game
+
+// Jump hook at 0x47d781 (right before [vtable + 0x10] = 0x4116f0): 1 = draw only this frame
+// (continue at 0x47da4e, skipping replay record/playback and physics).
 extern "C" int game_hook_step_gate(void) {
 #ifndef __PSP__
     if (!enabled()) return 0;
@@ -317,8 +360,17 @@ extern "C" int game_hook_step_gate(void) {
     const double elapsed = st.last_call > 0 ? now - st.last_call : 1e9;
     st.last_call = now;
     const bool replay = RD32(REPLAY) == 1;
-    // a replay steps at its recorded frame times (the last one played stands for the next)
-    const double period = replay ? std::max(1.0, static_cast<double>(RD32(FRAME_MS))) : TICK_MS;
+    double period = TICK_MS;
+    if (replay) {
+        const uint32_t idx = RD32(REPLAY_PLAY_IDX), len = RD32(REPLAY_REC_LEN);
+        if (idx >= len) {
+            // End of recorded replay: let [vtable + 0x10] run immediately so the game exits replay.
+            st.this_draw_only = false;
+            return 0;
+        }
+        const uint32_t rec_dt = idx < REPLAY_MAX ? (RD32(REPLAY_BUF + idx * 8) >> 24) : 0;
+        period = std::max(1.0, static_cast<double>(rec_dt ? rec_dt : 33u));
+    }
     if (elapsed > 250) st.acc = period, st.drew = false;   // after loading / a pause: no catch-up burst
     else st.acc += elapsed;
     if (st.acc < period && st.drew) {
@@ -329,6 +381,7 @@ extern "C" int game_hook_step_gate(void) {
     }
     // a logic step
     st.this_draw_only = false;
+    st.step_period = period;
     if (dd.on && dd.logic) diff_snapshot();
     st.acc = std::max(0.0, st.acc - period);
     if (st.acc > period) st.acc = 0;   // more than a step behind: dropped (no burst of steps)
@@ -339,7 +392,9 @@ extern "C" int game_hook_step_gate(void) {
     if (!replay) {
         if (since > 3 * TICK_MS) {
             // the host is slower than 30 fps: the game's variable timestep, as the original does
-            set_frame_ms(static_cast<uint32_t>(std::clamp(std::lround(since), 1L, 200L)));
+            const uint32_t ms = static_cast<uint32_t>(std::clamp(std::lround(since), 1L, 200L));
+            st.step_period = static_cast<double>(ms);
+            set_frame_ms(ms);
             st.steps = st.emitted = 0;
         } else {
             st.steps++;
@@ -347,6 +402,7 @@ extern "C" int game_hook_step_gate(void) {
             const uint32_t ms = static_cast<uint32_t>(target - st.emitted);
             st.emitted = target;
             if (st.steps >= 3000) st.steps = st.emitted = 0;   // every 100 s, exact multiple
+            st.step_period = static_cast<double>(ms);
             set_frame_ms(ms);
         }
     }
@@ -376,7 +432,7 @@ extern "C" void game_hook_draw_begin(void) {
     }();
     if (interp) {
         if (!st.this_draw_only) interp_capture(now);
-        interp_apply((now - ip.step_time) / TICK_MS);
+        interp_apply((now - ip.step_time) / (st.step_period > 0 ? st.step_period : TICK_MS));
     }
     static const bool trace = getenv("MOTORACER_INTERP_LOG") != nullptr;   // dev: per draw, what is shown
     if (trace)

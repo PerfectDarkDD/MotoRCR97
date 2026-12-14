@@ -253,19 +253,23 @@ void merged_key(KeySource s, uint32_t vk, uint32_t scancode, bool down, bool rep
 // (it does in races), the D-pad / left stick act as arrow keys, A as Enter and B as Escape.
 // Start is Escape (pause) everywhere. In races Back is F7, which cycles the speedometer.
 namespace {
-constexpr uint32_t VK_RETURN_ = 0x0D, VK_ESCAPE_ = 0x1B, VK_LEFT_ = 0x25, VK_UP_ = 0x26, VK_RIGHT_ = 0x27,
-                   VK_DOWN_ = 0x28, VK_F1_ = 0x70, VK_F7_ = 0x76;
+constexpr uint32_t VK_BACK_ = 0x08, VK_TAB_ = 0x09, VK_RETURN_ = 0x0D, VK_SHIFT_ = 0x10, VK_ESCAPE_ = 0x1B,
+                   VK_SPACE_ = 0x20, VK_LEFT_ = 0x25, VK_UP_ = 0x26, VK_RIGHT_ = 0x27, VK_DOWN_ = 0x28, VK_F1_ = 0x70,
+                   VK_F8_ = 0x77, VK_F9_ = 0x78;
 uint32_t nav_scancode(uint32_t vk) {
     if (vk >= VK_F1_ && vk < VK_F1_ + 10) return 0x3B + (vk - VK_F1_);
     if (vk == VK_F1_ + 10 || vk == VK_F1_ + 11) return 0x57 + (vk - VK_F1_ - 10);   // F11, F12
     switch (vk) {
+    case VK_BACK_: return 0x0E;
+    case VK_TAB_: return 0x0F;
     case VK_RETURN_: return 0x1C;
     case VK_ESCAPE_: return 0x01;
+    case VK_SPACE_: return 0x39;
     case VK_LEFT_: return 0x4B;
     case VK_UP_: return 0x48;
     case VK_RIGHT_: return 0x4D;
     case VK_DOWN_: return 0x50;
-    case 0x10: return 0x2A;   // left Shift
+    case VK_SHIFT_: return 0x2A;   // left Shift
     case 0x11: return 0x1D;   // left Ctrl
     default: return 0;
     }
@@ -273,7 +277,11 @@ uint32_t nav_scancode(uint32_t vk) {
 bool nav_down[256];
 uint32_t held_vk = 0;
 uint64_t held_since = 0, last_repeat = 0;
-bool stick_dir[4];   // left, up, right, down
+uint64_t pause_pending_until_ms = 0;   // auto-pause window after OS sleep/resume
+uint64_t pause_release_ms = 0;         // when to release synthetic VK_ESCAPE tap
+bool stick_dir[4];       // left stick: left, up, right, down
+bool rstick_dir[4];      // right stick in-race hotkeys: 0=Up, 1=Down, 2=Left, 3=Right
+uint32_t rstick_vk[4];   // active held VK per right stick direction (prevents stuck keys)
 
 bool game_reads_pad() { return SDL_GetTicks() - last_poll_ms < 300; }
 
@@ -294,41 +302,95 @@ void nav(uint32_t vk, bool down, bool always = false) {
 
 // ---------- gamepad initials on the record page ----------
 // The end-of-race record page (9) only takes typed characters (WM_CHAR, up to 3 initials,
-// Backspace, Enter). With a gamepad: D-pad up/down cycles the current letter in place, right or A
-// keeps it, left or B deletes, Start (or A with no letter pending) confirms. The game keeps only the
-// last WM_CHAR it received, so characters are queued and sent 60 ms apart.
+// Backspace, Enter). With a gamepad: D-pad or left stick up/down cycles the current letter in
+// place, right or Cross keeps it (on the 3rd letter Cross confirms and saves via Enter), left or
+// Circle deletes, Start (or Cross with no letter pending) confirms. The game keeps only the last
+// WM_CHAR it received, so characters are queued and sent 60 ms apart.
 namespace {
 const char kInitialChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 int initial_pending = -1;            // index into kInitialChars of the letter being chosen
+bool initials_stick_dir[4] = {};     // left stick hysteresis during initials entry (L, U, R, D)
 std::string char_queue;
 uint64_t char_next = 0;
 
 void queue_char(char c) { char_queue.push_back(c); }
 
+int initials_effective_count() {
+    int n = game::initials_count();
+    for (char c : char_queue) {
+        if (c == 0x08) n = std::max(0, n - 1);
+        else if (c != 0x0D) n = std::min(3, n + 1);
+    }
+    return n;
+}
+
 bool initials_event(const SDL_Event &e) {
-    if (e.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN || !game::initials_entry_active()) {
-        if (!game::initials_entry_active()) initial_pending = -1;
-        return game::initials_entry_active() && e.type == SDL_EVENT_GAMEPAD_BUTTON_UP;
+    if (!game::initials_entry_active()) {
+        initial_pending = -1;
+        memset(initials_stick_dir, 0, sizeof initials_stick_dir);
+        return false;
     }
     const int n = static_cast<int>(sizeof kInitialChars - 1);
     auto cycle = [&](int dir) {
         if (initial_pending < 0) {
-            if (game::initials_count() >= 3) return;
+            if (initials_effective_count() >= 3) return;
             initial_pending = dir > 0 ? 0 : n - 1;
+            queue_char(kInitialChars[initial_pending]);
         } else {
-            queue_char(0x08);
             initial_pending = (initial_pending + dir + n) % n;
+            // Replace an unsent printable letter in-place for instant zero-lag scrolling.
+            if (!char_queue.empty() && char_queue.back() != 0x08 && char_queue.back() != 0x0D) {
+                char_queue.back() = kInitialChars[initial_pending];
+            } else {
+                queue_char(0x08);
+                queue_char(kInitialChars[initial_pending]);
+            }
         }
-        queue_char(kInitialChars[initial_pending]);
     };
+    auto lock_or_advance = [&](bool confirm_third) {
+        if (initial_pending >= 0) {
+            const int count = initials_effective_count();
+            if (count >= 3) {
+                if (confirm_third) {
+                    initial_pending = -1;
+                    queue_char(0x0D);
+                }
+            } else {
+                initial_pending = -1;
+            }
+        } else if (confirm_third) {
+            queue_char(0x0D);
+        }
+    };
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+        (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)) {
+        const int v = e.gaxis.value;
+        const int neg = e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ? 0 : 1, pos = neg + 2;
+        const bool want_neg = initials_stick_dir[neg] ? v < -10000 : v < -20000;
+        const bool want_pos = initials_stick_dir[pos] ? v > 10000 : v > 20000;
+        if (want_neg != initials_stick_dir[neg]) {
+            initials_stick_dir[neg] = want_neg;
+            if (want_neg) {
+                if (neg == 0) { initial_pending = -1; queue_char(0x08); }   // Left -> delete
+                else cycle(1);                                               // Up -> next char
+            }
+        }
+        if (want_pos != initials_stick_dir[pos]) {
+            initials_stick_dir[pos] = want_pos;
+            if (want_pos) {
+                if (pos == 2) lock_or_advance(false);   // Right -> lock slot 1/2
+                else cycle(-1);                         // Down -> prev char
+            }
+        }
+        return true;
+    }
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) return true;
+    if (e.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN) return false;
     switch (e.gbutton.button) {
     case SDL_GAMEPAD_BUTTON_DPAD_UP: cycle(1); break;
     case SDL_GAMEPAD_BUTTON_DPAD_DOWN: cycle(-1); break;
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: initial_pending = -1; break;
-    case SDL_GAMEPAD_BUTTON_SOUTH:
-        if (initial_pending >= 0) initial_pending = -1;
-        else queue_char(0x0D);
-        break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: lock_or_advance(false); break;
+    case SDL_GAMEPAD_BUTTON_SOUTH: lock_or_advance(true); break;
     case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
     case SDL_GAMEPAD_BUTTON_EAST:
         initial_pending = -1;
@@ -348,6 +410,7 @@ void send_queued_chars() {
     uint64_t now = SDL_GetTicks();
     if (now < char_next) return;
     char_next = now + 60;
+    game::ensure_initials_ready();
     if (main_window) post_message(main_window, WM_CHAR, static_cast<uint8_t>(char_queue[0]), 1);
     char_queue.erase(0, 1);
 }
@@ -355,6 +418,12 @@ void send_queued_chars() {
 // players pressing B to go back closed the game (GitHub issue #15). There the pad does nothing; the
 // menu's Exit button and the keyboard's Escape still quit.
 constexpr int kMainMenuPage = 3;
+constexpr int kTrackSelectPage = 6;  // Track Select / Practice / Single Race / Championship (f_00448110)
+constexpr int kTop5Page = 9;         // TOP 5 / Best Times (f_0044cfd0 / f_0044d540)
+constexpr int kBikeSelectPage = 10;  // Bike Select (f_0044e480 / f_0044ed30)
+constexpr int kNameEntryPage = 15;   // startup ENTER YOUR NAME letter grid (f_00487bb0)
+constexpr int kPodiumPage = 24;      // 3D Podium (f_00452240 / f_00452f80)
+uint32_t pad_btn_vk[SDL_GAMEPAD_BUTTON_COUNT] = {};   // active VK per gamepad button (prevents stuck keys across page switches)
 void back_button(bool down, bool always) {
     if (down && game::menu_page() == kMainMenuPage) {
         static bool logged = false;
@@ -366,16 +435,145 @@ void back_button(bool down, bool always) {
 }  // namespace
 
 void controller_event(const SDL_Event &e) {
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP && e.gbutton.button < SDL_GAMEPAD_BUTTON_COUNT &&
+        pad_btn_vk[e.gbutton.button]) {
+        const uint32_t vk = pad_btn_vk[e.gbutton.button];
+        pad_btn_vk[e.gbutton.button] = 0;
+        nav(vk, false, true);
+        return;
+    }
     if (initials_event(e)) return;
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST &&
+        game::finish_celebration_active()) {
+        // Post-finish victory cruise / trophy celebration: Circle skips via Escape even while the
+        // race loop is still polling the joystick.
+        pad_btn_vk[e.gbutton.button] = VK_ESCAPE_;
+        nav(VK_ESCAPE_, true, true);
+        return;
+    }
+    if (game::joy_config_accept_ready()) {
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+            bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+            switch (e.gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_SOUTH:
+                if (down) pad_btn_vk[e.gbutton.button] = VK_RETURN_;
+                nav(VK_RETURN_, down, true);
+                return;
+            case SDL_GAMEPAD_BUTTON_EAST:
+            case SDL_GAMEPAD_BUTTON_START:
+                if (down) pad_btn_vk[e.gbutton.button] = VK_ESCAPE_;
+                nav(VK_ESCAPE_, down, true);
+                return;
+            case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+                if (down) game::joy_config_restart();
+                return;
+            default: return;
+            }
+        }
+        return;
+    }
     if ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
         e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
-        bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-        if (!down || game::speedometer_button()) nav(VK_F7_, down, true);
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            if (uint32_t vk = game::race_select_vk()) {
+                pad_btn_vk[e.gbutton.button] = vk;
+                nav(vk, true, true);
+            }
+        }
+        return;
+    }
+    if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+        (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY)) {
+        // Right stick in-race utility hotkeys (configured in Options > Recomp; suppressed whenever
+        // the direction is mapped as a driving control in Controller Config).
+        const int v = e.gaxis.value;
+        const int neg = e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY ? 0 : 2;   // 0=Up, 2=Left
+        const int pos = neg + 1;                                           // 1=Down, 3=Right
+        auto update_rstick = [&](int dir, bool want) {
+            if (want == rstick_dir[dir]) return;
+            rstick_dir[dir] = want;
+            if (!want) {
+                if (rstick_vk[dir]) {
+                    const uint32_t vk = rstick_vk[dir];
+                    rstick_vk[dir] = 0;
+                    nav(vk, false, true);
+                }
+                return;
+            }
+            if (!game::race_active() || game::rstick_dir_mapped(dir)) return;
+            switch (settings::get().right_stick[dir]) {
+            case settings::RightStickAction::FpsInfo:
+                nav(VK_SHIFT_, true, true);
+                nav(VK_F1_, true, true);
+                nav(VK_F1_, false, true);
+                nav(VK_SHIFT_, false, true);
+                break;
+            case settings::RightStickAction::RearView:
+                rstick_vk[dir] = VK_TAB_;
+                nav(VK_TAB_, true, true);
+                break;
+            case settings::RightStickAction::TurnSigns:
+                rstick_vk[dir] = VK_F8_;
+                nav(VK_F8_, true, true);
+                break;
+            case settings::RightStickAction::TrackMap:
+                rstick_vk[dir] = VK_F9_;
+                nav(VK_F9_, true, true);
+                break;
+            case settings::RightStickAction::Off:
+            default:
+                break;
+            }
+        };
+        update_rstick(neg, rstick_dir[neg] ? v < -10000 : v < -20000);
+        update_rstick(pos, rstick_dir[pos] ? v > 10000 : v > 20000);
         return;
     }
     if (!settings::get().controller_menus) return;
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
         bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+        const int page = game::menu_page();
+        if (down && page == kTrackSelectPage) {
+            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && game::practice_adjust_laps(-1)) return;
+            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER && game::practice_adjust_laps(+1)) return;
+            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH && game::practice_toggle_time_attack()) return;
+        }
+        if (down && page == kBikeSelectPage &&
+            (e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ||
+             e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) {
+            if (game::bike_select_toggle_gearbox()) return;
+        }
+        if (down && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) {
+            if (page == kPodiumPage) {
+                pad_btn_vk[e.gbutton.button] = VK_ESCAPE_;
+                nav(VK_ESCAPE_, true, true);
+                return;
+            }
+            if (page == 16 || page == 17 || page == 18) {
+                // Championship trophy / unlock screens only bind VK_RETURN on their single button.
+                pad_btn_vk[e.gbutton.button] = VK_RETURN_;
+                nav(VK_RETURN_, true, true);
+                return;
+            }
+            if (page == kTop5Page && game::top5_back()) return;
+        }
+        if (down && page == kNameEntryPage) {
+            // ENTER YOUR NAME grid (f_00487bb0): Space selects highlighted tile (A..Z / <- / ENTER),
+            // Backspace deletes, Enter submits the name and enters the Main Menu.
+            uint32_t vk = 0;
+            switch (e.gbutton.button) {
+            case SDL_GAMEPAD_BUTTON_SOUTH: vk = VK_SPACE_; break;
+            case SDL_GAMEPAD_BUTTON_EAST:  vk = VK_BACK_; break;
+            case SDL_GAMEPAD_BUTTON_START: vk = VK_RETURN_; break;
+            default: break;
+            }
+            if (vk) {
+                if (e.gbutton.button < SDL_GAMEPAD_BUTTON_COUNT) pad_btn_vk[e.gbutton.button] = vk;
+                nav(vk, true, true);
+                return;
+            }
+        }
         switch (e.gbutton.button) {
         case SDL_GAMEPAD_BUTTON_DPAD_LEFT: nav(VK_LEFT_, down); break;
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: nav(VK_RIGHT_, down); break;
@@ -486,12 +684,31 @@ void autokeys_tick() {
 }
 }  // namespace
 
+void request_race_pause() {
+    if (game::menu_page() >= 0 || game::finish_celebration_active()) return;
+    pause_pending_until_ms = SDL_GetTicks() + 600;
+}
+
 // Auto-repeat for a held direction (like keyboard typematic): 400 ms delay, then every 120 ms.
 void controller_tick() {
     autokeys_tick();
     send_queued_chars();
+    const uint64_t now = SDL_GetTicks();
+    if (pause_release_ms && now >= pause_release_ms) {
+        pause_release_ms = 0;
+        nav(VK_ESCAPE_, false, true);
+    }
+    if (pause_pending_until_ms) {
+        if (game::menu_page() >= 0 || game::finish_celebration_active() || now > pause_pending_until_ms) {
+            pause_pending_until_ms = 0;
+        } else if (game::race_active()) {
+            pause_pending_until_ms = 0;
+            nav(VK_ESCAPE_, true, true);
+            pause_release_ms = now + 80;
+            log("controller: auto-paused race after resume\n");
+        }
+    }
     if (!held_vk || !nav_down[held_vk]) return;
-    uint64_t now = SDL_GetTicks();
     if (now - held_since > 400 && now - last_repeat > 120) {
         last_repeat = now;
         if (!game_reads_pad()) merged_key(FROM_PAD, held_vk, nav_scancode(held_vk), true, true);

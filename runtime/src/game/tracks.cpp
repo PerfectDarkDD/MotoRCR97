@@ -121,7 +121,8 @@ void merge() {
     for (uint32_t i = 0; i < list_name.size(); i++) WR8(LIST_NAME + i, list_name[i]);
     R.eax = saved[0], R.ecx = saved[1], R.edx = saved[2], R.ebx = saved[3], R.esi = saved[4], R.edi = saved[5], R.ebp = saved[6];
     merged = {true, buf, n0, total};
-    log("all tracks: %u + %zu from data disk 1:%s%s\n", n0, extra.size(), added.c_str(), ok ? "" : " (list01 not read)");
+    log("all tracks: %u + %u from data disk 1:%s%s\n", n0, static_cast<unsigned>(extra.size()), added.c_str(),
+        ok ? "" : " (list01 not read)");
 }
 
 }  // namespace

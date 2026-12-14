@@ -1125,15 +1125,17 @@ int run_faces(Variant var, int timing, void (*translated)(void), const char *nam
     if (native.r.edx == EDX_UNKNOWN) native.r.edx = translated_state.r.edx;
     compare(name, native, translated_state);
     if (mine.size() != recorded.size()) {
-        if (++mismatches <= 20) rt::log("native geom: MISMATCH %s: %zu calls, translated %zu\n", name, mine.size(), recorded.size());
+        if (++mismatches <= 20) rt::log("native geom: MISMATCH %s: %u calls, translated %u\n", name,
+                                       static_cast<unsigned>(mine.size()), static_cast<unsigned>(recorded.size()));
     } else {
         for (size_t k = 0; k < mine.size(); k++) {
             const PolyCall &a = mine[k], &b = recorded[k];
             if (memcmp(&a, &b, sizeof a)) {
                 if (++mismatches <= 20)
-                    rt::log("native geom: MISMATCH %s call %zu: target %x/%x face %x/%x depth %x/%x a4 %x/%x a5 %x/%x "
-                            "ecx %x/%x eax %x/%x edx %x/%x esp %x/%x\n", name, k, a.target, b.target, a.face, b.face,
-                            a.depth, b.depth, a.a4, b.a4, a.a5, b.a5, a.ecx, b.ecx, a.eax, b.eax, a.edx, b.edx, a.esp, b.esp);
+                    rt::log("native geom: MISMATCH %s call %u: target %x/%x face %x/%x depth %x/%x a4 %x/%x a5 %x/%x "
+                            "ecx %x/%x eax %x/%x edx %x/%x esp %x/%x\n", name, static_cast<unsigned>(k), a.target,
+                            b.target, a.face, b.face, a.depth, b.depth, a.a4, b.a4, a.a5, b.a5, a.ecx, b.ecx, a.eax,
+                            b.eax, a.edx, b.edx, a.esp, b.esp);
                 break;
             }
         }

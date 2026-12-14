@@ -214,7 +214,15 @@ void donate_text_to_heap() {
     give(at, TEXT_HI);
     // the unused layout gaps: after the PEB up to the stack, after the relocated tables (2 x 16 KB)
     give(PEB_VA + 0x1000, STACK_LO);
-    give(EXT_LO + 0x10 + 2 * (4 * 4096 + 16) + 64, EXT_HI);
+    constexpr uint32_t ext_tables_end = EXT_LO + 0x10 + 2 * (4 * 4096 + 16) + 64;
+    constexpr uint32_t ext_gap_hi =
+        (RECOMP_VERTEX_POOL >= EXT_LO && RECOMP_VERTEX_POOL < EXT_HI) ? RECOMP_VERTEX_POOL : EXT_HI;
+    static_assert(RECOMP_VERTEX_POOL < EXT_LO || RECOMP_VERTEX_POOL >= ext_tables_end,
+                  "RECOMP_VERTEX_POOL overlaps relocated engine tables");
+    static_assert(RECOMP_VERTEX_POOL < EXT_LO ||
+                      RECOMP_VERTEX_POOL + RECOMP_VERTEX_POOL_SIZE * 28u <= EXT_HI,
+                  "RECOMP_VERTEX_POOL extends past EXT_HI");
+    give(ext_tables_end, ext_gap_hi);
     log("memory: %u KB of the x86 .text and layout gaps (%u pieces) added to the guest heap\n", total >> 10, pieces);
 }
 #else
@@ -241,9 +249,9 @@ uint32_t heap_alloc(uint32_t size, bool zero) {
     if (!a) {
         uint64_t free_total = 0, largest = 0;
         for (auto &[fa, fs] : heap.free_by_addr) { free_total += fs; largest = std::max<uint64_t>(largest, fs); }
-        fatal("guest heap exhausted (request %u; in use %.2f MB in %zu blocks, peak %.2f MB, free %.2f MB, largest free %u KB)",
-              size, heap.in_use / 1048576.0, heap.live.size(), heap.peak / 1048576.0, free_total / 1048576.0,
-              static_cast<unsigned>(largest >> 10));
+        fatal("guest heap exhausted (request %u; in use %.2f MB in %u blocks, peak %.2f MB, free %.2f MB, largest free %u KB)",
+              size, heap.in_use / 1048576.0, static_cast<unsigned>(heap.live.size()), heap.peak / 1048576.0,
+              free_total / 1048576.0, static_cast<unsigned>(largest >> 10));
     }
     if (zero) memset(M + a, 0, heap.live[a]);
     if (track_owners()) block_owner[a] = guest_caller();
@@ -351,11 +359,11 @@ void memory_stats_log() {
         }
     uint64_t free_max = 0;   // fragmentation: a 640x480 surface needs one 600 KB block
     for (auto &[fa, fs] : heap.free_by_addr) free_max = std::max<uint64_t>(free_max, fs);
-    log("memstats: heap %.1f MB (peak %.1f, %zu blocks), VirtualAlloc %.1f MB (peak %.1f, %.2f MB non-zero, "
+    log("memstats: heap %.1f MB (peak %.1f, %u blocks), VirtualAlloc %.1f MB (peak %.1f, %.2f MB non-zero, "
         "highest commit %u KB); largest:%s; largest free %u KB\n",
-        heap.in_use / 1048576.0, heap.peak / 1048576.0, heap.live.size(), varena.in_use / 1048576.0,
-        varena.peak / 1048576.0, touched * 4096 / 1048576.0, valloc_commit_top >> 10, top.c_str(),
-        static_cast<unsigned>(free_max >> 10));
+        heap.in_use / 1048576.0, heap.peak / 1048576.0, static_cast<unsigned>(heap.live.size()),
+        varena.in_use / 1048576.0, varena.peak / 1048576.0, touched * 4096 / 1048576.0, valloc_commit_top >> 10,
+        top.c_str(), static_cast<unsigned>(free_max >> 10));
     // guest stack high-water mark: the stack region is zero at start; lowest non-zero dword
     uint32_t low = STACK_HI;
     for (uint32_t a = STACK_LO; a < STACK_HI; a += 64)

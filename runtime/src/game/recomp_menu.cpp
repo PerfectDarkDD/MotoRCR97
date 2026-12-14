@@ -46,6 +46,7 @@ struct Row {
     const char *label;
     std::function<std::string()> value;
     std::function<void()> next;   // Enter / click: next value (saved)
+    std::function<bool()> disabled = nullptr;
 };
 
 const char *on_off(bool v) { return v ? "ON" : "OFF"; }
@@ -62,6 +63,43 @@ std::string num(float v) {
     snprintf(b, sizeof b, "%g", v);
     return b;
 }
+
+#ifdef __vita__
+Row make_rstick_row(int dir, const char *label, const char *ini_key) {
+    using A = settings::RightStickAction;
+    auto to_label = [](A a) -> const char * {
+        switch (a) {
+        case A::FpsInfo:   return "FPS INFO";
+        case A::RearView:  return "REAR VIEW";
+        case A::TurnSigns: return "TURN SIGNS";
+        case A::TrackMap:  return "TRACK MAP";
+        case A::Off: default: return "OFF";
+        }
+    };
+    auto to_ini = [](A a) -> const char * {
+        switch (a) {
+        case A::FpsInfo:   return "fps";
+        case A::RearView:  return "rearview";
+        case A::TurnSigns: return "turnsigns";
+        case A::TrackMap:  return "trackmap";
+        case A::Off: default: return "off";
+        }
+    };
+    return {label,
+            [dir, to_label] {
+                if (game::rstick_dir_mapped(dir)) return std::string("JOYPAD MAPPED");
+                return std::string(to_label(settings::get().right_stick[dir]));
+            },
+            [dir, ini_key, to_ini] {
+                if (game::rstick_dir_mapped(dir)) return;
+                A next = next_of<A>({A::FpsInfo, A::RearView, A::TurnSigns, A::TrackMap, A::Off},
+                                    settings::get().right_stick[dir]);
+                settings::edit().right_stick[dir] = next;
+                settings::save(ini_key, to_ini(next));
+            },
+            [dir] { return game::rstick_dir_mapped(dir); }};
+}
+#endif
 
 std::vector<Row> make_rows() {
     using settings::edit;
@@ -105,6 +143,25 @@ std::vector<Row> make_rows() {
              edit().hud_scale = k;
              save("HudScale", k <= 0 ? "auto" : num(k));
          }},
+        {"SPEEDOMETER",
+         [] {
+             const uint32_t s = game::speedometer_style();
+             return std::string(s == 1 ? "DIALS" : s == 2 ? "DIGITAL" : "HIDDEN");
+         },
+         [] {
+             const uint32_t s = game::speedometer_style();
+             game::set_speedometer_style(s == 1 ? 2 : s == 2 ? 0 : 1);
+         }},
+        {"SELECT BUTTON",
+         [] {
+             return std::string(settings::get().select_button == settings::SelectButton::Camera ? "CAMERA"
+                                                                                                : "SPEEDOMETER");
+         },
+         [] {
+             const bool cam = settings::get().select_button == settings::SelectButton::Camera;
+             edit().select_button = cam ? settings::SelectButton::Speedometer : settings::SelectButton::Camera;
+             save("SelectButton", cam ? "speedometer" : "camera");
+         }},
         {"DRAW DISTANCE",
          [] {
              float d = settings::get().draw_distance;
@@ -138,11 +195,20 @@ std::vector<Row> make_rows() {
              save("AllTracks", settings::get().all_tracks ? "1" : "0");
              game::tracks_apply();
          }},
+#ifdef __vita__
+        // Right stick in-race utility actions (0=Up, 1=Down, 2=Left, 3=Right). Disabled whenever
+        // that direction is assigned as a driving control in Controller Config (JOYPAD MAPPED).
+        make_rstick_row(0, "R-STICK UP", "RightStickUp"),
+        make_rstick_row(1, "R-STICK DOWN", "RightStickDown"),
+        make_rstick_row(2, "R-STICK LEFT", "RightStickLeft"),
+        make_rstick_row(3, "R-STICK RIGHT", "RightStickRight"),
+#endif
     };
 }
 
 bool page_open = false;
 std::vector<Row> rows;
+std::vector<size_t> item_to_row;   // maps active ADD_ITEM index -> rows[] index (skips disabled rows)
 uint32_t text_mem = 0;   // guest strings and points, stable while the page is shown
 constexpr uint32_t SLOT = 64;
 
@@ -178,6 +244,7 @@ extern "C" void game_hook_options_init(void) {
 extern "C" int game_hook_options_info(void) {
     if (rows.empty()) rows = make_rows();
     if (!text_mem) text_mem = heap_alloc(SLOT * 64, true);
+    game::sync_right_stick_conflicts();
     page_open = true;
     WR32(RD32(MENU) + MENU_CURSOR, 0);
     log("recomp menu: open\n");
@@ -199,21 +266,40 @@ extern "C" int game_hook_options_rows(void) {
     esc_was = esc;
     uint32_t menu = RD32(MENU), cursor = R.ebx, n = static_cast<uint32_t>(rows.size());
     uint32_t saved[8] = {R.eax, R.ecx, R.edx, R.ebx, R.esi, R.edi, R.ebp, 0};
+    item_to_row.clear();
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t y = ROW_Y + ROW_STEP * i;
-        set_color(i == cursor ? COLOR_SELECTED : COLOR_NORMAL);
+        if (!rows[i].disabled || !rows[i].disabled()) item_to_row.push_back(i);
+    }
+    const uint32_t enabled_n = static_cast<uint32_t>(item_to_row.size());
+    if (cursor > enabled_n) {
+        cursor = enabled_n;
+        WR32(menu + MENU_CURSOR, cursor);
+    }
+    uint32_t item_idx = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t y = ROW_Y + ROW_STEP * i;
+        const bool is_disabled = rows[i].disabled && rows[i].disabled();
+        const bool selected = !is_disabled && item_idx == cursor;
+        set_color(selected ? COLOR_SELECTED : COLOR_NORMAL);
         uint32_t label = put_string(3 * i, std::string(rows[i].label) + " :");
         guest_call_thiscall(DRAW_TEXT, font(), {label, LABEL_X, y, 0, 0, 0, 0, 0});
         uint32_t value = put_string(3 * i + 1, rows[i].value());
-        uint32_t pt = text_mem + (3 * i + 2) * SLOT;
-        WR32(pt, VALUE_X);
-        WR32(pt + 4, y);
-        guest_call_thiscall(ADD_ITEM, menu, {pt, value, font(), nav(i ? i - 1 : 0xff, i + 1), 0, 0xffffffffu, 0});
+        if (is_disabled) {
+            // Disabled row (e.g. JOYPAD MAPPED): draw statically so cursor navigation skips it.
+            guest_call_thiscall(DRAW_TEXT, font(), {value, VALUE_X, y, 0, 0, 0, 0, 0});
+        } else {
+            uint32_t pt = text_mem + (3 * i + 2) * SLOT;
+            WR32(pt, VALUE_X);
+            WR32(pt + 4, y);
+            guest_call_thiscall(ADD_ITEM, menu,
+                                {pt, value, font(), nav(item_idx ? item_idx - 1 : 0xff, item_idx + 1), 0, 0xffffffffu, 0});
+            item_idx++;
+        }
     }
     set_color(COLOR_NORMAL);
-    // Back: the Accept button, item n
+    // Back: the Accept button, item enabled_n
     guest_call_thiscall(ADD_BUTTON, menu,
-                        {RD32(ACCEPT_SPRITE), 0, nav(n - 1, 0xff), 0xffffffffu, 0xffffffffu, 0, 0, 0,
+                        {RD32(ACCEPT_SPRITE), 0, nav(enabled_n ? enabled_n - 1 : 0xff, 0xff), 0xffffffffu, 0xffffffffu, 0, 0, 0,
                          0xffffffffu, 0xffffffffu, 0});
     R.eax = saved[0]; R.ecx = saved[1]; R.edx = saved[2]; R.ebx = saved[3];
     R.esi = saved[4]; R.edi = saved[5]; R.ebp = saved[6];
@@ -225,9 +311,10 @@ extern "C" int game_hook_options_action(void) {
     if (!page_open) return 0;
     int32_t item = static_cast<int32_t>(R.esi);
     if (item < 0) return 1;
-    if (static_cast<size_t>(item) < rows.size()) {
-        rows[static_cast<size_t>(item)].next();
-        log("recomp menu: %s = %s\n", rows[static_cast<size_t>(item)].label, rows[static_cast<size_t>(item)].value().c_str());
+    if (static_cast<size_t>(item) < item_to_row.size()) {
+        const size_t row_idx = item_to_row[static_cast<size_t>(item)];
+        rows[row_idx].next();
+        log("recomp menu: %s = %s\n", rows[row_idx].label, rows[row_idx].value().c_str());
     } else {
         close_page();   // Back
     }
