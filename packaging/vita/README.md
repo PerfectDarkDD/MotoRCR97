@@ -48,4 +48,4 @@ and are packaged into `MotoRCR97.vpk` by default.
 - The PS Vita OS automatically displays the top-bar **Manual (book)** icon whenever
   `sce_sys/manual/001.png` is present in the VPK.
 - `param.sfo` sets `NAME="MotoRCR97"` (`TITLE` and `STITLE` for a clean single-line
-  Home-screen bubble label), `TITLE_ID="MRCR00001"`, and `APP_VER="01.00"`.
+  Home-screen bubble label), `TITLE_ID="MRCR00001"`, and `APP_VER="XX.YY"`.

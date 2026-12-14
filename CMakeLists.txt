@@ -384,7 +384,7 @@ if(VITA)
     list(APPEND _vita_vpk_files FILE "${_mp}" "sce_sys/manual/${_mp_name}")
   endforeach()
   vita_create_vpk(MotoRCR97.vpk "MRCR00001" eboot.bin
-    VERSION "01.00"
+    VERSION "00.26"
     NAME "MotoRCR97"
     ${_vita_vpk_files}
   )
