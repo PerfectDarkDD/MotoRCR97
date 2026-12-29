@@ -33,6 +33,7 @@ constexpr uint32_t ADD_ITEM = 0x40bd60;     // thiscall menu (&point, text, font
 constexpr uint32_t ADD_BUTTON = 0x40bef0;   // thiscall menu (sprite, 0, nav, -1, -1, 0, 0, 0, x, y, 0)
 constexpr uint32_t MENU = 0x4dc0c4;         // the page's menu object
 constexpr uint32_t MENU_CURSOR = 0x10;      // keyboard cursor item (mouse mode hit-tests instead)
+constexpr uint32_t CONFIG_MODE = 0x4e90d0;  // Options CONTROLLER value: 0 = KEYBOARD, 1 = JOYPAD, 2 = JOYSTICK
 constexpr uint32_t INFO_ITEM = 21;
 constexpr uint32_t ACCEPT_SPRITE = 0x504998;
 constexpr uint32_t FONT_ID = 0xc;
@@ -203,6 +204,12 @@ std::vector<Row> make_rows() {
         make_rstick_row(2, "R-STICK LEFT", "RightStickLeft"),
         make_rstick_row(3, "R-STICK RIGHT", "RightStickRight"),
 #endif
+        {"ENABLE LOGS", [] { return std::string(on_off(settings::get().enable_logs)); },
+         [] {
+             edit().enable_logs = !settings::get().enable_logs;
+             rt::set_logging_enabled(settings::get().enable_logs);
+             save("EnableLogs", settings::get().enable_logs ? "1" : "0");
+         }},
     };
 }
 
@@ -238,6 +245,9 @@ void close_page() {
 
 extern "C" void game_hook_options_init(void) {
     page_open = false;
+#ifdef __vita__
+    if (RD32(CONFIG_MODE) == 0) WR32(CONFIG_MODE, 1u);   // hide KEYBOARD on Vita (default JOYPAD)
+#endif
 }
 
 // Info (item 21): open the Recomp page instead of the DIAGNOSTIC page.
@@ -275,9 +285,10 @@ extern "C" int game_hook_options_rows(void) {
         cursor = enabled_n;
         WR32(menu + MENU_CURSOR, cursor);
     }
+    const uint32_t row_step = n > 15 ? 19u : ROW_STEP;
     uint32_t item_idx = 0;
     for (uint32_t i = 0; i < n; i++) {
-        const uint32_t y = ROW_Y + ROW_STEP * i;
+        const uint32_t y = ROW_Y + row_step * i;
         const bool is_disabled = rows[i].disabled && rows[i].disabled();
         const bool selected = !is_disabled && item_idx == cursor;
         set_color(selected ? COLOR_SELECTED : COLOR_NORMAL);
@@ -308,7 +319,22 @@ extern "C" int game_hook_options_rows(void) {
 
 // Options frame, item dispatch (esi = activated item, -1 = none).
 extern "C" int game_hook_options_action(void) {
-    if (!page_open) return 0;
+    if (!page_open) {
+#ifdef __vita__
+        // On PS Vita, hide KEYBOARD (0) from Options > CONTROLLER (item 1) by toggling directly
+        // between JOYPAD (1) and JOYSTICK (2), and never allow opening Keyboard Config (item 2).
+        const int32_t item = static_cast<int32_t>(R.esi);
+        if (item == 1) {
+            WR32(CONFIG_MODE, RD32(CONFIG_MODE) == 1 ? 2u : 1u);
+            return 1;
+        }
+        if (item == 2 && RD32(CONFIG_MODE) == 0) {
+            WR32(CONFIG_MODE, 1u);
+            return 1;
+        }
+#endif
+        return 0;
+    }
     int32_t item = static_cast<int32_t>(R.esi);
     if (item < 0) return 1;
     if (static_cast<size_t>(item) < item_to_row.size()) {

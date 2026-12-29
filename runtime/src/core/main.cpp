@@ -119,7 +119,6 @@ int main(int argc, char **argv) {
     scePowerSetGpuXbarClockFrequency(166);
     load_vita_env();
 #endif
-    open_log_file();
     if (getenv("MOTORACER_TRACE")) trace_imports = true;   // = --trace (the PSP has no command line)
     // out of host memory (the PSP-1000 runs close to its limit): say so instead of ending silently
     std::set_new_handler([] {
@@ -158,6 +157,7 @@ int main(int argc, char **argv) {
 #endif
     if (!has_game(game_dir)) no_game();
     settings::load(game_dir);
+    rt::set_logging_enabled(settings::get().enable_logs);
 #ifdef RECOMP_GAME_MODULE
     register_launchers(game_dir);
 #endif

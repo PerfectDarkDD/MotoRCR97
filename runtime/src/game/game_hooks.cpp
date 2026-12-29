@@ -112,13 +112,37 @@ const std::vector<Mode> &modes169() {
 }
 const std::vector<Mode> kModesOriginal = {{320, 240}, {512, 384}, {640, 480}};
 #ifdef __vita__
-const Mode kDefault169 = {640, 480};     // 640x360 band (fast full-screen 16:9 on Vita; 960x540 selectable)
+const Mode kDefault169 = {960, 720};     // native 960x540 16:9 band on Vita (640x360 still selectable)
 #else
 const Mode kDefault169 = {1920, 1440};   // 1920x1080 band
 #endif
 enum List { LIST_43 = 0, LIST_169 = 1, LIST_ORIGINAL = 2 };
 
+constexpr uint32_t WAVE_16BITS = 0x4db670;    // CONFIG.BPT "Wave16Bits" (1 = 16-bit, 0 = 8-bit)
+constexpr uint32_t WAVE_STEREO = 0x503530;    // CONFIG.BPT "Stereo" (1 = Stereo, 0 = Mono)
+constexpr uint32_t WAVE_RATE = 0x504568;      // CONFIG.BPT "ReplayRate" (Hz: 11025 / 22050)
+constexpr uint32_t SOUND_MGR = 0x516aa0;      // audio manager ptr: [mgr+4] active, [mgr]->+0x24 rate, +0x2c stereo
+constexpr uint32_t DEMO_ENABLED = 0x53e5f2;   // EA.dem attract-mode demo enabled flag
+constexpr uint32_t DEMO_ACTIVE = 0x4e9830;    // non-zero while attract-mode demo is loading/playing
+constexpr uint32_t PAUSE_DIALOG = 0x4e8904;   // active in-race / in-demo pause dialog object (0x436420)
+constexpr uint32_t PAUSE_JOY_BTNS = 0x4dbe34; // 0x411a10's previous joyGetPosEx button mask (bit 0 = Cross -> VK_RETURN)
+
 Mode remembered[2];       // [0] 4:3, [1] 16:9 (internal display mode)
+int remembered_169 = -1;  // -1 = unset, 0 = 4:3, 1 = 16:9 (persisted so PS Home exits keep 16:9)
+int remembered_vol[4] = {-1, -1, -1, -1};   // [1]=Master, [2]=SFX, [3]=CD (-1 = unset)
+bool vol_dirty = false;
+uint64_t vol_dirty_ms = 0;
+uint32_t remembered_wave_bits = 0, remembered_wave_rate = 0;
+int remembered_wave_stereo = -1;   // -1 = unset, 0 = mono, 1 = stereo
+bool has_remembered_joy = false;
+int32_t remembered_joy[7] = {};
+int remembered_input_device = -1;   // -1 = unset, 2 = JOYSTICK, 4 = JOYPAD (persisted across PS Home exits)
+uint32_t last_input_device = 0;
+bool joy_restored = false;
+bool mode169_restored = false;
+int last_mode_169 = -1;
+bool wave_synced = false;
+uint32_t last_wave_bits = 0, last_wave_rate = 0, last_wave_stereo = 0;
 bool state_loaded = false;
 int table_list = -1;      // which List is in the game's table (-1: not built yet)
 bool reselect = false;    // pick the remembered mode on the next tick (after an options load)
@@ -141,8 +165,29 @@ void load_state() {
     for (std::string &line : lines) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         Mode m{};
+        int iv = 0;
+        uint32_t wb = 0, wr = 0;
+        int ws = 0;
+        int32_t jb[7] = {};
         if (sscanf(line.c_str(), "ScreenMode43=%ux%u", &m.w, &m.h) == 2) remembered[0] = m;
         if (sscanf(line.c_str(), "ScreenMode169=%ux%u", &m.w, &m.h) == 2) remembered[1] = m;
+        if (sscanf(line.c_str(), "Mode169=%d", &iv) == 1) remembered_169 = iv ? 1 : 0;
+        if (sscanf(line.c_str(), "MasterVolume=%d", &iv) == 1) remembered_vol[1] = std::clamp(iv, 0, 0xFFFF);
+        if (sscanf(line.c_str(), "SfxVolume=%d", &iv) == 1) remembered_vol[2] = std::clamp(iv, 0, 0xFFFF);
+        if (sscanf(line.c_str(), "CdVolume=%d", &iv) == 1) remembered_vol[3] = std::clamp(iv, 0, 0xFFFF);
+        if (sscanf(line.c_str(), "WaveOutput=%u,%u,%d", &wb, &wr, &ws) == 3 &&
+            (wb == 8 || wb == 16) && wr >= 8000 && wr <= 96000) {
+            remembered_wave_bits = wb;
+            remembered_wave_rate = wr;
+            remembered_wave_stereo = ws ? 1 : 0;
+        }
+        if (sscanf(line.c_str(), "JoyBindings=%d,%d,%d,%d,%d,%d,%d",
+                   &jb[0], &jb[1], &jb[2], &jb[3], &jb[4], &jb[5], &jb[6]) == 7) {
+            for (int i = 0; i < 7; i++) remembered_joy[i] = jb[i];
+            has_remembered_joy = true;
+        }
+        if (sscanf(line.c_str(), "InputDevice=%d", &iv) == 1 && (iv == 2 || iv == 4))
+            remembered_input_device = iv;
         if (line == "Defaults=1") defaults_applied = true;
         if (line == "Gamepad=1") pad_seen = true;
         if (line == "PadLayout=1") pad_layout = true;
@@ -154,9 +199,25 @@ void save_state() {
     std::string out;
     if (remembered[0].w) out += "ScreenMode43=" + std::to_string(remembered[0].w) + "x" + std::to_string(remembered[0].h) + "\n";
     if (remembered[1].w) out += "ScreenMode169=" + std::to_string(remembered[1].w) + "x" + std::to_string(remembered[1].h) + "\n";
+    if (remembered_169 >= 0) out += "Mode169=" + std::to_string(remembered_169) + "\n";
+    if (remembered_vol[1] >= 0) out += "MasterVolume=" + std::to_string(remembered_vol[1]) + "\n";
+    if (remembered_vol[2] >= 0) out += "SfxVolume=" + std::to_string(remembered_vol[2]) + "\n";
+    if (remembered_vol[3] >= 0) out += "CdVolume=" + std::to_string(remembered_vol[3]) + "\n";
+    if (remembered_wave_bits && remembered_wave_rate && remembered_wave_stereo >= 0) {
+        out += "WaveOutput=" + std::to_string(remembered_wave_bits) + "," + std::to_string(remembered_wave_rate) +
+               "," + std::to_string(remembered_wave_stereo) + "\n";
+    }
+    if (has_remembered_joy) {
+        out += "JoyBindings=";
+        for (int i = 0; i < 7; i++) out += (i ? "," : "") + std::to_string(remembered_joy[i]);
+        out += "\n";
+    }
+    if (remembered_input_device == 2 || remembered_input_device == 4)
+        out += "InputDevice=" + std::to_string(remembered_input_device) + "\n";
     if (defaults_applied) out += "Defaults=1\n";
     if (pad_seen) out += "Gamepad=1\n";
     if (pad_layout) out += "PadLayout=1\n";
+    vol_dirty = false;
     rt::write_file(kStateFile, out);
 }
 
@@ -190,7 +251,17 @@ constexpr int32_t kPspJoy[7] = {0, 2, -2, -3, 5, 4, 1};
 bool preset_forced = false;
 
 void apply_controller_preset() {
-    if (!settings::get().controller_preset || RD32(INPUT_DEVICE) != 2) return;
+    if (has_remembered_joy && !joy_restored) {
+        joy_restored = true;
+        for (uint32_t i = 0; i < 7; i++) WR32(BINDINGS + 8 * i + 4, static_cast<uint32_t>(remembered_joy[i]));
+        log("controller: restored saved joystick bindings from recomp_state.txt\n");
+    }
+    const uint32_t dev = RD32(INPUT_DEVICE);
+#ifdef __vita__
+    if (!settings::get().controller_preset || (dev != 2 && dev != 4)) return;
+#else
+    if (!settings::get().controller_preset || dev != 2) return;
+#endif
     auto bound = [](const int32_t *layout) {
         for (uint32_t i = 0; i < 7; i++)
             if (static_cast<int32_t>(RD32(BINDINGS + 8 * i + 4)) != layout[i]) return false;
@@ -198,7 +269,7 @@ void apply_controller_preset() {
     };
     const bool forced = preset_forced;
     preset_forced = false;
-#ifdef __PSP__
+#if defined(__PSP__) || defined(__vita__)
     const int32_t *target = kPspJoy;   // also over the desktop's Xbox preset (a config copied from a PC)
 #else
     const int32_t *target = kXboxJoy;
@@ -218,6 +289,8 @@ void apply_controller_preset() {
     }
 #ifdef __PSP__
     log("controller: PSP layout applied (Cross/Square throttle/brake, nub/D-pad steer, R/L gears, Circle stunts)\n");
+#elif defined(__vita__)
+    log("controller: Vita/PSP layout applied (Cross/Square throttle/brake, stick/D-pad steer, R/L gears, Circle stunts)\n");
 #else
     log("controller: Xbox layout preset applied (RT/LT throttle/brake, LB/RB gears, A stunts)\n");
 #endif
@@ -292,13 +365,14 @@ void apply_first_run_defaults() {
     bool w1610 = dw * 100 < dh * 169;
 #ifdef __vita__
     (void)w1610;
-    Mode pick = {640, 480};   // 640x360 16:9 band on Vita (960x540 available in Options > SCREEN MODE)
+    Mode pick = {960, 720};   // native 960x540 16:9 band on Vita (640x360 available in Options > SCREEN MODE)
 #else
     Mode pick = wide_mode(1280, w1610);
     for (uint32_t w : {1920u, 2560u})
         if (w <= dw && band_height(wide_mode(w, w1610)) <= dh) pick = wide_mode(w, w1610);
 #endif
     WR32(MODE_169, 1);
+    remembered_169 = 1;
     if (!remembered[1].w) remembered[1] = pick;
     defaults_applied = true;
     save_state();
@@ -395,6 +469,27 @@ void select_for(List which) {
 //   both), so keyboard and controller can be used together.
 extern "C" void game_hook_input_loaded(void) {
     load_state();
+    // Apply persisted Wave Output (16/8-bit, rate Hz, stereo/mono) before DirectSoundCreate
+    // (0x408720). On PS Vita, default to 16-bit / 22 kHz / Stereo when no preference is saved yet.
+    if (remembered_wave_bits && remembered_wave_rate && remembered_wave_stereo >= 0) {
+        WR32(WAVE_16BITS, remembered_wave_bits == 16 ? 1u : 0u);
+        WR32(WAVE_RATE, remembered_wave_rate);
+        WR32(WAVE_STEREO, remembered_wave_stereo ? 1u : 0u);
+        log("wave output: restored %u-bit / %u Hz / %s\n", remembered_wave_bits, remembered_wave_rate,
+            remembered_wave_stereo ? "Stereo" : "Mono");
+    }
+#ifdef __vita__
+    else {
+        WR32(WAVE_16BITS, 1u);
+        WR32(WAVE_RATE, 22050u);
+        WR32(WAVE_STEREO, 1u);
+        remembered_wave_bits = 16;
+        remembered_wave_rate = 22050;
+        remembered_wave_stereo = 1;
+        save_state();
+        log("wave output: Vita default 16-bit / 22050 Hz / Stereo\n");
+    }
+#endif
     const bool deck = plat::host().info.is_steam_deck();
     const uint32_t device = RD32(INPUT_DEVICE);
     const bool expected = device == 2 || device == 4 || pad_seen;
@@ -406,18 +501,34 @@ extern "C" void game_hook_input_loaded(void) {
         pad_seen = true;
         save_state();
     }
+#ifdef __vita__
+    if (remembered_input_device == 2 || remembered_input_device == 4) {
+        if (RD32(INPUT_DEVICE) != static_cast<uint32_t>(remembered_input_device)) {
+            WR32(INPUT_DEVICE, static_cast<uint32_t>(remembered_input_device));
+            log("Vita: restored CONTROLLER = %s from recomp_state.txt\n",
+                remembered_input_device == 4 ? "JOYPAD" : "JOYSTICK");
+        }
+    } else if (device != 2 && device != 4) {
+        WR32(INPUT_DEVICE, 4u);
+        remembered_input_device = 4;
+        save_state();
+        log("Vita: CONTROLLER defaulted to JOYPAD\n");
+    }
+    last_input_device = RD32(INPUT_DEVICE);
+#else
     if (settings::get().controller_preset && (found || deck) && device != 2 && device != 4) {
         WR32(INPUT_DEVICE, 2);
         preset_forced = !pad_layout && !plat::host().info.pad_only();   // the documented layout, once (not the PSP)
         log("%s: CONTROLLER set to JOYSTICK (analog)\n", deck ? "Steam Deck" : "controller found");
     }
-    // Pad-only hosts (PSP/Vita) at every start: with CONTROLLER = KEYBOARD (1, e.g. a config copied
+    // Pad-only hosts (PSP) at every start: with CONTROLLER = KEYBOARD (1, e.g. a config copied
     // from a PC or changed in Options) the game ignores the pad and the menu mapping turns Circle
     // into Escape, which pauses races. Keep both JOYSTICK (2, analog) and JOYPAD (4, digital).
     if (plat::host().info.pad_only() && RD32(INPUT_DEVICE) != 2 && RD32(INPUT_DEVICE) != 4) {
         WR32(INPUT_DEVICE, 2);
         log("pad-only host: CONTROLLER set to JOYSTICK\n");
     }
+#endif
 }
 
 extern "C" void game_hook_screen_mode_loaded(void) {
@@ -564,11 +675,60 @@ extern "C" void game_hook_ai_speed(void) {
     R.eax = static_cast<uint32_t>(old + whole);
 }
 
+// Show "LOADING..." and the animated progress wheel over pagdem.lez during attract-mode demo
+// loads on PS Vita so the ~15 s WEST_WAY track load never looks frozen on the developer logo.
+extern "C" int game_hook_demo_loading_ui(void) {
+#ifdef __vita__
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 namespace game {
 
 bool first_run() {
     load_state();
     return !defaults_applied;
+}
+
+uint32_t mixer_startup_volume(uint32_t id, uint32_t cfg_val) {
+    load_state();
+    if (id >= 1 && id <= 3 && remembered_vol[id] >= 0) {
+        const uint32_t v = static_cast<uint32_t>(remembered_vol[id]);
+        if (v != cfg_val) log("mixer: restored saved control %u volume 0x%x (CONFIG.BPT had 0x%x)\n", id, v, cfg_val);
+        return v;
+    }
+    if (id == 1 && cfg_val == 0) {
+        log("mixer: untouched GOG MASTER VOLUME of 0 ignored (set to full)\n");
+        return 0xFFFFu;
+    }
+    return cfg_val;
+}
+
+void mixer_note_volume(uint32_t id, uint32_t val) {
+    if (id < 1 || id > 3) return;
+    load_state();
+    const int iv = static_cast<int>(val & 0xFFFFu);
+    if (remembered_vol[id] == iv) return;
+    remembered_vol[id] = iv;
+    vol_dirty = true;
+    vol_dirty_ms = SDL_GetTicks();
+}
+
+bool demo_active() {
+    return menu_page() < 0 && RD32(DEMO_ACTIVE) != 0 && RD32(PAUSE_DIALOG) == 0;
+}
+
+bool pause_dialog_active() {
+    return menu_page() < 0 && RD32(PAUSE_DIALOG) != 0;
+}
+
+void demo_suppress_confirm_edge() {
+    // 0x411a10 polls joyGetPosEx while PAUSE_DIALOG is open (when INPUT_DEVICE is JOYPAD/JOYSTICK)
+    // and posts WM_KEYDOWN(VK_RETURN) on any 0->1 edge of JOY_BUTTON1 (Cross). Seed bit 0 when
+    // Cross opens the Demo Pause Dialog so holding Cross does not immediately click Button 1 (NEXT DEMO).
+    WR32(PAUSE_JOY_BTNS, RD32(PAUSE_JOY_BTNS) | 1u);
 }
 
 // Record page: page 9 (TOP 5, per frame 0x44d540) takes up to 3 initials from WM_CHAR in solo races
@@ -757,8 +917,22 @@ void cfg_set_row(uint32_t row) {
     }
 }
 
+void save_joy_bindings_if_changed() {
+    int32_t cur[7];
+    bool diff = !has_remembered_joy;
+    for (uint32_t i = 0; i < 7; i++) {
+        cur[i] = static_cast<int32_t>(RD32(BINDINGS + 8 * i + 4));
+        if (cur[i] != remembered_joy[i]) diff = true;
+    }
+    if (!diff) return;
+    for (int i = 0; i < 7; i++) remembered_joy[i] = cur[i];
+    has_remembered_joy = true;
+    save_state();
+}
+
 void cfg_ensure_entered() {
     if (!on_joy_config_page()) {
+        if (cfg.active) save_joy_bindings_if_changed();
         cfg.active = false;
         cfg.wait_release = false;
         cfg.pending_row = -1;
@@ -775,7 +949,9 @@ void cfg_ensure_entered() {
 
 void cfg_frame_tick() {
     cfg_ensure_entered();
-    if (!cfg.active || cfg.pending_row < 0) return;
+    if (!cfg.active) return;
+    save_joy_bindings_if_changed();
+    if (cfg.pending_row < 0) return;
     const uint32_t next = static_cast<uint32_t>(cfg.pending_row);
     cfg.pending_row = -1;
     cfg_set_row(next);
@@ -935,9 +1111,54 @@ void top5_frame_tick() {
 }
 
 void frame_tick() {
-    if (menu_page() >= 0) restore_counter_after_finish("menu");
+    if (menu_page() >= 0) {
+        restore_counter_after_finish("menu");
+        if (!settings::get().attract_demo && RD32(DEMO_ENABLED) != 0) WR32(DEMO_ENABLED, 0);
+#ifdef __vita__
+        if (menu_page() == 11 && RD32(CONFIG_MODE) == 0) WR32(CONFIG_MODE, 1u);   // never show KEYBOARD on Vita
+#endif
+    }
     cfg_frame_tick();
     top5_frame_tick();
+    if (vol_dirty && SDL_GetTicks() - vol_dirty_ms >= 250) save_state();
+#ifdef __vita__
+    if (options_loaded) {
+        const uint32_t cur_dev = RD32(INPUT_DEVICE);
+        if ((cur_dev == 2 || cur_dev == 4) && cur_dev != last_input_device) {
+            last_input_device = cur_dev;
+            remembered_input_device = static_cast<int>(cur_dev);
+            save_state();
+            log("Vita: saved CONTROLLER = %s\n", cur_dev == 4 ? "JOYPAD" : "JOYSTICK");
+        }
+    }
+#endif
+    // Track live Wave Output (bits / rate / stereo) changes made on the Options page.
+    if (options_loaded) {
+        const uint32_t snd = RD32(SOUND_MGR);
+        if (snd && RD32(snd + 4)) {
+            const uint32_t ds = RD32(snd);
+            if (ds) {
+                const uint32_t bits = RD32(WAVE_16BITS) ? 16u : 8u;
+                const uint32_t rate = RD32(ds + 0x24);
+                const uint32_t stereo = RD32(ds + 0x2c) ? 1u : 0u;
+                if (rate >= 8000 && rate <= 96000 &&
+                    (!wave_synced || bits != last_wave_bits || rate != last_wave_rate || stereo != last_wave_stereo)) {
+                    const bool changed = wave_synced;
+                    wave_synced = true;
+                    last_wave_bits = bits;
+                    last_wave_rate = rate;
+                    last_wave_stereo = stereo;
+                    if (changed) {
+                        remembered_wave_bits = bits;
+                        remembered_wave_rate = rate;
+                        remembered_wave_stereo = static_cast<int>(stereo);
+                        save_state();
+                        log("wave output: saved %u-bit / %u Hz / %s\n", bits, rate, stereo ? "Stereo" : "Mono");
+                    }
+                }
+            }
+        }
+    }
     // The transformed-vertex pool has no limit check in the game (RECOMP_VERTEX_POOL, GitHub issue #14):
     // say so once if a frame comes near the end of the recomp's larger pool.
     {
@@ -1000,6 +1221,38 @@ void frame_tick() {
     if (!active() || !RD32(MODE_COUNT)) return;   // before the game enumerated display modes
     load_state();
     if (!defaults_applied && options_loaded) apply_first_run_defaults();
+    if (options_loaded && !mode169_restored) {
+        mode169_restored = true;
+        if (!RD32(D3D_OFF)) {
+            if (remembered_169 >= 0) {
+                if (RD32(MODE_169) != static_cast<uint32_t>(remembered_169)) {
+                    WR32(MODE_169, static_cast<uint32_t>(remembered_169));
+                    reselect = true;
+                    log("screen mode: restored Mode169=%d from recomp_state.txt\n", remembered_169);
+                }
+            }
+#ifdef __vita__
+            else if (defaults_applied && remembered[1].w != 0 && RD32(MODE_169) == 0) {
+                // One-time migration for existing Vita installs whose CONFIG.BPT was never written
+                // due to PS Home exits (Defaults=1 + ScreenMode169 present, but Mode169 unset).
+                remembered_169 = 1;
+                WR32(MODE_169, 1);
+                reselect = true;
+                save_state();
+                log("screen mode: migrated Vita 16:9 mode on (restoring %ux%u)\n", remembered[1].w,
+                    band_height(remembered[1]));
+            }
+#endif
+        }
+        last_mode_169 = RD32(MODE_169) ? 1 : 0;
+    } else if (options_loaded && !RD32(D3D_OFF)) {
+        const int cur_169 = RD32(MODE_169) ? 1 : 0;
+        if (cur_169 != last_mode_169) {
+            last_mode_169 = cur_169;
+            remembered_169 = cur_169;
+            save_state();
+        }
+    }
     if (options_loaded) {
         apply_controller_preset();
         sync_right_stick_conflicts();
@@ -1127,6 +1380,11 @@ void ai_lod_race_setup() {
 
 extern "C" int game_hook_ai_lod(void) {
     if (!settings::get().ai_lod) return 0;
+    // Bypass AI LOD only for the 1997 pre-recorded attract-mode demos (recorded without AI LOD
+    // and using distant trackside cameras). Keep user race replays (REPLAY_MODE == 1,
+    // DEMO_ACTIVE == 0) on the exact same player-referenced AI LOD schedule as the live race
+    // so replays stay bit-identical to the race that recorded them.
+    if (RD32(DEMO_ACTIVE) != 0) return 0;
     AiLod &l = ai_lod();
     const uint32_t slot = R.ebx, bike = R.edi - 0x68;   // loop registers at 0x47e189
     if (slot >= 32 || !RD32(R.edi)) return 0;           // not active: the game skips it anyway

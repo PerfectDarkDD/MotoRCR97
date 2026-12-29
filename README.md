@@ -1,6 +1,6 @@
 # MotoRCR97 - Vita Port
 
-[![Download](https://img.shields.io/badge/download-v00.26-brightgreen)](https://github.com/PerfectDarkDD/MotoRCR97/releases/tag/v0.26)
+[![Download](https://img.shields.io/badge/download-v00.33-brightgreen)](https://example.com)
 ![Platform](https://img.shields.io/badge/platform-PSP--Vita-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -18,7 +18,7 @@
 
 ## Installation
 1. **Requirements**: A PS Vita with `libshacccg.suprx` installed (e.g., via ShaRKBR33D / PSM Runtime) and your own GOG copy of *Moto Racer* (`setup_moto_racer_2.1.0.11.exe`).
-2. **Build & install the VPK**: Build `MotoRCR97.vpk` locally with VitaSDK (`scripts/vita/build_vita.sh [path/to/game.EXE]`) and install `build/vita/MotoRCR97.vpk` via VitaShell (`TITLE_ID=MRCR00001`, `APP_VER=00.26`).
+2. **Build & install the VPK**: Build `MotoRCR97.vpk` locally with VitaSDK (`scripts/vita/build_vita.sh [path/to/game.EXE]`) and install `build/vita/MotoRCR97.vpk` via VitaShell (`TITLE_ID=MRCR00001`, `APP_VER=00.33`).
 3. **Copy your game files**: Copy your extracted GOG game files (`game.EXE`, `data/`, `02.wav`..`13.wav`, `motoracer.ini`) to:
    - **`ux0:data/MotoRCR97/game/`**
    - Runtime logs (`motoracer.log`, `motoracer.log.1`) and optional `vita_env.txt` overrides live in **`ux0:data/MotoRCR97/`**.

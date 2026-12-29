@@ -94,6 +94,7 @@ reads `KEY=VALUE` lines from `ux0:data/MotoRCR97/vita_env.txt`:
 | `MOTORACER_AI_LOD=0` | update every opponent every frame |
 | `MOTORACER_NATIVE=0` | run translated code instead of native C++ rewrites |
 | `MOTORACER_LOG_SYNC=1` | flush the log at every line (crash hunting; slow) |
+| `MOTORACER_LOGS=0\|1` | override **Options › Recomp › Enable Logs** (`EnableLogs=1\|0` in `motoracer.ini`, default `1`) |
 | `MOTORACER_GAME_DIR=<path>` | override game files directory (default `ux0:data/MotoRCR97/game`) |
 
 ## Important Vita hardware quirks
@@ -140,3 +141,6 @@ Summarized here and detailed in [notes_vita/01-bringup-and-hardware-quirks.md](.
 - [18-run23-26-menu-60fps-rgb565.md](../notes_vita/18-run23-26-menu-60fps-rgb565.md) — Run 23 → 26: triple-buffered native PowerVR `RGB565` direct GPU uploads (menus & Bike Select locked at `59.9 fps`)
 - [19-run26-vitafile-self-healing-and-practice.md](../notes_vita/19-run26-vitafile-self-healing-and-practice.md) — Run 26: post-sleep `.BKP` crash fix (`VitaFile` self-healing fd recovery) & Practice Laps / Time Attack controls
 - [20-livearea-vpk-and-motorcr97-packaging.md](../notes_vita/20-livearea-vpk-and-motorcr97-packaging.md) — LiveArea, 4-page Digital Manual, default `livearea/` folder, `MotoRCR97.vpk` / bubble naming & `ux0:data/MotoRCR97/` migration
+- [21-run27-slim-persistence-and-attract-demo.md](../notes_vita/21-run27-slim-persistence-and-attract-demo.md) — Run 27 (PS Vita Slim): persistent 16:9/volume/Wave Output/controller settings across PS Home exits, native `960×540`, `16-bit / 22 kHz / Stereo` & `JOYPAD` (PSP layout) defaults, hidden `KEYBOARD` option, and attract-mode demo loading UI & Cross/Circle/Start exit
+- [22-run28-demo-exit-and-ai-lod.md](../notes_vita/22-run28-demo-exit-and-ai-lod.md) — Run 28: fix Demo Pause Menu gamepad confirm (`Cross` / `Circle` / `Start`, `[0x4dbe34]` edge suppression) and desert track (`WEST_WAY`) opponent teleporting in `game_hook_ai_lod`
+- [23-run30-replay-ai-lod-determinism.md](../notes_vita/23-run30-replay-ai-lod-determinism.md) — Run 30: restrict AI LOD bypass to attract demos (`DEMO_ACTIVE != 0`) and keep player-only distance so live races and user replays stay bit-identical

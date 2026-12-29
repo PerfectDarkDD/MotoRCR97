@@ -39,6 +39,7 @@
 //   ControllerMenus=1   gamepad navigates the menus (D-pad/stick = arrows, A = Enter, B/Start = Esc)
 //   TriggerMode=auto    auto: in the game's analog JOYSTICK mode the triggers drive the Y axis
 //                       (analog accelerate/brake), otherwise they are buttons 9/10 | axis | buttons
+//   EnableLogs=1        write runtime log to motoracer.log (1 = on, 0 = off; fatal crashes still log)
 #pragma once
 #include <string>
 
@@ -79,6 +80,8 @@ struct Settings {
     bool controller_preset = true;
     bool pitch_smoothing = true;   // the player's bike pitch low-passed for the view (pitch_smooth.cpp; not on the PSP)
     bool all_tracks = true;   // the data disk's two tracks next to the original eight (tracks.cpp)
+    bool attract_demo = true;   // 30 s idle on Title Screen plays EA.dem attract-mode demo (AttractDemo=1|0)
+    bool enable_logs = true;    // write runtime log to motoracer.log (EnableLogs=1|0; fatal crashes still log)
     TriggerMode trigger_mode = TriggerMode::Auto;
 #ifdef __vita__
     SelectButton select_button = SelectButton::Camera;

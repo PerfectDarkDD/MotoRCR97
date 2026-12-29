@@ -102,6 +102,9 @@ void load(const std::string &game_dir) {
     if (auto v = get("recomp", "hudscale")) s.hud_scale = strcasecmp(v->c_str(), "auto") ? static_cast<float>(atof(v->c_str())) : 0.f;
     if (auto v = get("recomp", "controllerpreset")) s.controller_preset = truthy(*v);
     if (auto v = get("recomp", "alltracks")) s.all_tracks = truthy(*v);
+    if (auto v = get("recomp", "attractdemo")) s.attract_demo = truthy(*v);
+    if (auto v = get("recomp", "enablelogs")) s.enable_logs = truthy(*v);
+    if (const char *e = getenv("MOTORACER_LOGS")) s.enable_logs = truthy(e);   // dev override
     if (auto v = get("recomp", "pitchsmoothing")) s.pitch_smoothing = truthy(*v);
     if (auto v = get("recomp", "controllermenus")) s.controller_menus = truthy(*v);
     if (auto v = get("recomp", "triggermode")) {

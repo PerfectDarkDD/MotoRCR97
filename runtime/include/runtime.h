@@ -81,6 +81,8 @@ void register_launchers(const std::string &game_dir);   // release packages: men
 
 // ---------- logging ----------
 extern bool trace_imports;
+void set_logging_enabled(bool enabled);
+bool logging_enabled();
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 // Other threads (audio): the line is queued and written by the game thread at the next presented
 // frame (prof::frame) or fatal — no file I/O on a thread with a deadline. Long lines are cut.

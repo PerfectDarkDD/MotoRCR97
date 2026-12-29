@@ -137,16 +137,16 @@ STDCALL(WINMM, mixerSetControlDetails, 3) {
     if (id < 1 || id > 3) return MIXERR_INVALCONTROL;
     uint32_t v = RD32(details) & 0xFFFF;
     trace("mixerSetControlDetails", id, v);
-    // The GOG install's saved options (data/CONFIG.BPT) restore MASTER VOLUME to 0 at startup, so a
-    // fresh install starts silent. On the first run, ignore that 0: the slider then shows full
-    // volume and the game saves it on exit. A volume of 0 chosen later is kept.
-    static bool startup_master = true;
-    if (id == 1 && startup_master) {
-        startup_master = false;
-        if (v == 0 && game::first_run()) {
-            log("mixer: first run, ignoring the saved MASTER VOLUME of 0\n");
-            v = 0xFFFF;
-        }
+    // The GOG install's saved options (data/CONFIG.BPT) restore MASTER VOLUME to 0 at startup, and
+    // console exits via PS Home skip Moto Racer's shutdown CONFIG.BPT write. Restore volumes saved
+    // in recomp_state.txt (or override an untouched GOG MasterVolume=0 to full) on the startup load,
+    // and persist any subsequent in-game slider change immediately.
+    static bool startup_seen[4] = {false, false, false, false};
+    if (!startup_seen[id]) {
+        startup_seen[id] = true;
+        v = game::mixer_startup_volume(id, v);
+    } else {
+        game::mixer_note_volume(id, v);
     }
     volume[id] = v;
     apply(id);

@@ -451,6 +451,18 @@ void controller_event(const SDL_Event &e) {
         nav(VK_ESCAPE_, true, true);
         return;
     }
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && game::demo_active() &&
+        (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST ||
+         e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
+        // Attract-mode demo (0x4e9830 != 0, no pause dialog open yet): Cross, Circle, or Start opens
+        // the Demo Pause Dialog (NEXT DEMO / EXIT DEMO / RESUME) via Escape. When opened with Cross,
+        // seed 0x411a10's previous-button latch so holding Cross does not immediately auto-confirm
+        // Button 1 (NEXT DEMO) on the next frame.
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) game::demo_suppress_confirm_edge();
+        pad_btn_vk[e.gbutton.button] = VK_ESCAPE_;
+        nav(VK_ESCAPE_, true, true);
+        return;
+    }
     if (game::joy_config_accept_ready()) {
         if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
             bool down = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
@@ -580,7 +592,7 @@ void controller_event(const SDL_Event &e) {
         case SDL_GAMEPAD_BUTTON_DPAD_UP: nav(VK_UP_, down); break;
         case SDL_GAMEPAD_BUTTON_DPAD_DOWN: nav(VK_DOWN_, down); break;
         case SDL_GAMEPAD_BUTTON_SOUTH: nav(VK_RETURN_, down); break;
-        case SDL_GAMEPAD_BUTTON_EAST: back_button(down, false); break;
+        case SDL_GAMEPAD_BUTTON_EAST: back_button(down, game::pause_dialog_active()); break;
         case SDL_GAMEPAD_BUTTON_START: back_button(down, true); break;
         default: break;
         }

@@ -8,6 +8,11 @@ void frame_tick();   // once per presented frame
 void patch_image();  // after load_image: changes to the game's own data (the title's subtitle)
 void tracks_apply();  // tracks.cpp: the Recomp menu toggled ALL TRACKS
 bool first_run();    // no first-run defaults applied yet (recomp_state.txt has no Defaults=1)
+uint32_t mixer_startup_volume(uint32_t id, uint32_t cfg_val);   // resolve startup mixer volume (recomp_state.txt / GOG 0 fix)
+void mixer_note_volume(uint32_t id, uint32_t val);              // persist in-game mixer volume changes immediately
+bool demo_active();              // attract-mode demo replay is playing with no pause dialog open
+bool pause_dialog_active();      // in-race / in-demo pause dialog (0x4e8904) is currently open
+void demo_suppress_confirm_edge();  // mark Cross held in 0x411a10's latch so opening the dialog doesn't auto-click NEXT DEMO
 bool speedometer_button();      // a race is on and gamepad Back is free: Back sends F7 (speedometer)
 bool race_active();             // a race / replay is currently running (not in menus / pause)
 uint32_t race_select_vk();      // VK to send when gamepad Back/Select is pressed in a race (0 = ignore)

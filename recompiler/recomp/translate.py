@@ -311,6 +311,12 @@ GAME_JUMP_HOOKS = {
     0x47D781: ("game_hook_step_gate", 0x47DA4E),
     # CString::FormatV 0x4c3b8b: the buffer-length estimate loop natively (native_load.cpp)
     0x4C3BB2: ("native_formatv_len", 0x4C3E79),
+    # Attract-mode demo loading screen (Page 1, 0x40b3f0 / 0x4470d0): Moto Racer skips loading and
+    # drawing "LOADING..." (0xb0) and the animated progress indicator (0xaf) over pagdem.lez when
+    # [0x4e9830] != 0. Keep both visible on PS Vita so the ~15 s WEST_WAY load never looks frozen.
+    0x40B526: ("game_hook_demo_loading_ui", 0x40B538),
+    0x40B6A0: ("game_hook_demo_loading_ui", 0x40B6B2),
+    0x4471AD: ("game_hook_demo_loading_ui", 0x4471B6),
 }
 
 

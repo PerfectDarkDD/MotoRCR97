@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <string>
 #include <cstdlib>
@@ -24,6 +25,8 @@ bool trace_imports = false;
 namespace {
 FILE *log_file = nullptr;
 std::string log_path;
+std::atomic<bool> log_on{true};
+bool log_opened_this_run = false;
 
 struct CallRecord { const char *dll, *name; uint32_t ret, a0, a1, a2; };
 constexpr int RING = 256;
@@ -116,6 +119,8 @@ void out(const char *fmt, ...) {
 // <log dir>/motoracer.log (previous run kept as .log.1): app_log_dir() (core/app_dirs.cpp), e.g.
 // ~/Library/Logs/MotoRacerRecomp on macOS, <program folder>/logs for a Linux / Windows package.
 void open_log_file() {
+    std::lock_guard<std::recursive_mutex> lock(log_mu);
+    if (log_file) return;
     auto &h = plat::host();
     std::string dir = app_log_dir();
     if (dir.empty()) return;
@@ -123,8 +128,13 @@ void open_log_file() {
         h.fs.make_dir(dir.substr(0, i));   // parents, e.g. ~/.local/state on a fresh Linux account
     h.fs.make_dir(dir);
     log_path = dir + "/motoracer.log";
-    h.fs.rename(log_path, log_path + ".1");
-    log_file = fopen(log_path.c_str(), "w");
+    if (!log_opened_this_run) {
+        h.fs.rename(log_path, log_path + ".1");
+        log_file = fopen(log_path.c_str(), "w");
+        log_opened_this_run = true;
+    } else {
+        log_file = fopen(log_path.c_str(), "a");
+    }
 #ifdef __PSP__
     if (log_file) setvbuf(log_file, nullptr, _IOFBF, 4096);   // PSP-1000 memory; synced by sync_log
 #else
@@ -132,7 +142,28 @@ void open_log_file() {
 #endif
 }
 
+void set_logging_enabled(bool enabled) {
+    log_on.store(enabled, std::memory_order_release);
+    std::lock_guard<std::recursive_mutex> lock(log_mu);
+    if (!enabled) {
+        {
+            std::lock_guard<std::mutex> qlock(queue_mu);
+            queued.clear();
+        }
+        if (log_file) {
+            fflush(log_file);
+            fclose(log_file);
+            log_file = nullptr;
+        }
+        return;
+    }
+    if (!log_file) open_log_file();
+}
+
+bool logging_enabled() { return log_on.load(std::memory_order_acquire); }
+
 void reopen_log_file() {
+    if (!log_on.load(std::memory_order_acquire)) return;
     std::lock_guard<std::recursive_mutex> lock(log_mu);
     if (log_path.empty()) return;
     if (log_file) {
@@ -160,6 +191,7 @@ void note_call(const char *dll, const char *name) {
 }
 
 void log(const char *fmt, ...) {
+    if (!log_on.load(std::memory_order_acquire)) return;
     va_list ap;
     va_start(ap, fmt);
     vout(fmt, ap);
@@ -167,6 +199,7 @@ void log(const char *fmt, ...) {
 }
 
 void log_queued(const char *fmt, ...) {
+    if (!log_on.load(std::memory_order_acquire)) return;
     char line[256];
     va_list ap;
     va_start(ap, fmt);
@@ -177,6 +210,7 @@ void log_queued(const char *fmt, ...) {
 }
 
 void log_flush_queued() {
+    if (!log_on.load(std::memory_order_acquire)) return;
     std::string lines;
     {
         std::lock_guard<std::mutex> lock(queue_mu);
@@ -220,6 +254,7 @@ void fatal(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    open_log_file();   // always capture fatal crashes even if EnableLogs=0
     log_flush_queued();
     out("FATAL: %s\n", msg);
     dump_state();
